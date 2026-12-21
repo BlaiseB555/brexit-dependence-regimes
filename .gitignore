@@ -1,0 +1,20 @@
+# Yahoo Finance data must not be redistributed (Yahoo terms of service).
+# Every Part output contains the downloaded index levels or returns,
+# so none of the saved objects is committed.
+part*_output.rds
+*.rds
+
+# knitr / Quarto caches and render output (caches hold Yahoo data too)
+*_cache/
+*_files/
+.quarto/
+across_the_channel.pdf
+across_the_channel.html
+*.tex
+*.log
+
+# R / RStudio
+.Rhistory
+.RData
+.Rproj.user/
+.DS_Store

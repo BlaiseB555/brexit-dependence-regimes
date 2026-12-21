@@ -1,0 +1,1904 @@
+---
+title: "When Dependence Regimes Change: How Much History Must Risk Managers Discard? Evidence from Brexit"
+author:
+  - "Blaise Beavogui^[Master of Financial Mathematics Program, University of Minnesota. Corresponding author. Address: School of Mathematics, University of Minnesota, 206 Church Street SE, Minneapolis, MN 55455, USA. Telephone: +1 952-220-6147. E-mail: beavo001@umn.edu.]"
+  - "John Dodson^[Minnesota Center for Financial and Actuarial Mathematics, University of Minnesota.]"
+format:
+  pdf:
+    include-in-header:
+       text: |
+        \usepackage{fvextra}
+        \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,commandchars=\\\{\}}
+        \usepackage{booktabs}
+        \usepackage{amsmath}
+        \usepackage{float}
+        \floatplacement{figure}{H}
+        \floatplacement{table}{H}
+    toc: true
+    number-sections: false
+    fig-width: 8
+    fig-height: 4.5
+    documentclass: article
+    fontsize: 11pt
+    geometry: margin=1in
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Thesis pipeline overview
+
+This document contains the full empirical pipeline for the thesis. The research question: **is the dependence structure between UK assets and their European counterparts after the Brexit referendum consistent with the structure that prevailed before it?** The comparison is static-versus-static: estimate the copula on a pre-referendum window and a post-referendum window separately, in a common numeraire, and test formally whether the two dependence structures are equal.
+
+The pipeline has six parts, all contained in this file. Each part ends by saving a named output object that the next part reads, so any part can be re-run in isolation after `readRDS()`.
+
+- **Part 0 — Data construction and numeraire alignment.** Five raw series become one aligned GBP-denominated return panel, and every windowing decision is fixed as a named constant.
+- **Part 1 — Marginal modeling per series per subsample.** ARMA-GARCH / GJR-GARCH with skewed-$t$ innovations, PIT, uniformity check separately on each window so marginal breaks cannot masquerade as dependence breaks.
+- **Part 2 — Static copula estimation per pair per subsample.** Family comparison (Gaussian, Student-$t$, Clayton) re-run within each window; $\hat\rho$, $\hat\nu$, $\hat\lambda_L$ extracted per pair per window.
+- **Part 3 — Formal equality test.** Likelihood-ratio test of pooled versus split copulas, a bootstrap equality test in the Rémillard–Scaillet tradition, and bootstrap confidence intervals on $\hat\lambda_L^{\text{post}} - \hat\lambda_L^{\text{pre}}$.
+- **Part 4 — Robustness grid.** Transition-exclusion profile (how long after the vote before the "new static regime" is sampled), window sensitivity (COVID in or out; post-pandemic persistence), split-date sensitivity (Article 50, formal exit), numeraire sensitivity (EUR and event-external USD reruns), and the deliberately mixed-currency cell that displays the units artifact the design exists to remove.
+- **Part 5 — Synthesis.** The cap-tier gradient prediction: if Brexit is the mechanism, the break should be larger in mid-cap cross-Channel pairs than in large-cap ones.
+
+The four pairs under study, all in GBP:
+
+| Pair | Question it answers |
+|------|---------------------|
+| GBP/EUR – FTSE 100 | Did the translation channel restructure? (large-cap) |
+| GBP/EUR – FTSE 250 | Did the translation channel restructure? (mid-cap, domestically exposed) |
+| FTSE 100 – Euronext 100 | Did large-cap cross-Channel integration break? |
+| FTSE 250 – Next 150 | Did mid-cap cross-Channel integration break? |
+
+Within-market equity pairs (FTSE 100 – FTSE 250, N100 – N150) are excluded by design: both legs sit on the same side of every Brexit-relevant boundary, so the pair has no identifying power for the treatment, while carrying the heaviest and most fragile dependence persistence in the sample.
+
+# Part 0: Data construction and numeraire alignment
+
+## Why Part 0 exists
+
+Two things can silently invalidate every downstream result, and both live at the data construction stage.
+
+**The units problem.** FTSE indices are GBP-denominated; Euronext indices are EUR-denominated. Dependence measured across currencies embeds the exchange rate in the comparison itself, and sterling's referendum week depreciation was the largest FX move in the sample located exactly at the split date. Without numeraire alignment, the equality test would mechanically detect a "break" that is partly a units artifact.
+
+**The calendar problem.** UK and Euronext holiday calendars differ. Joint dependence modeling requires an intersection of trading days, and the number of days sacrificed to that intersection should be reported, not discovered.
+
+Part 0 also fixes every windowing decision — split date, primary post-window end, matched-length pre-window as named constants, once. Window choices made ad hoc in later parts are how the "window choice dominates the result" critique gets in.
+
+## The math
+
+### Notation and the FX quoting convention
+
+Five daily series over the sample period:
+
+- $S_t$ — the Bank of England XUDLERS spot rate, quoted as **euros per one pound sterling** (EUR/GBP). Rising $S_t$ = sterling appreciation.
+- $P_t^{F100}$, $P_t^{F250}$ — FTSE 100 and FTSE 250 levels, GBP-denominated.
+- $P_t^{N100}$, $P_t^{N150}$ — Euronext 100 and Next 150 levels, EUR-denominated.
+
+The quoting convention is load-bearing: get it backwards and every converted return flips sign on the FX component. The code below therefore asserts the convention against a known event rather than trusting documentation: on the first trading day after the referendum (2016-06-24), sterling depreciated sharply against the euro, so XUDLERS must show a large negative log change that day.
+
+### Currency conversion and the return decomposition
+
+Let lowercase denote logs, $s_t = \log S_t$. A Euronext index with EUR price $P_t^{EUR}$ has GBP price
+
+$$P_t^{GBP} = \frac{P_t^{EUR}}{S_t} \quad\Longrightarrow\quad p_t^{GBP} = p_t^{EUR} - s_t.$$
+
+Log returns therefore decompose as
+
+$$r_t^{GBP} = r_t^{EUR} - \Delta s_t,$$
+
+where $\Delta s_t = s_t - s_{t-1}$ is the log appreciation of sterling against the euro exactly the FX return series already used as the GBP/EUR leg of the FX–equity pairs. Converting the Euronext series into GBP subtracts the sterling appreciation from each day's EUR-denominated return.
+
+### Why the numeraire matters for the copula
+
+Sklar's theorem delivers invariance of the copula under strictly increasing transformations applied to each margin **separately**: if $T_1, T_2$ are strictly increasing, then $(T_1(X), T_2(Y))$ has the same copula as $(X, Y)$. This is why the GARCH filtering and PIT in Part 1 do not distort dependence.
+
+Currency conversion is **not** such a transformation. Writing the converted return as $r_t^{GBP} = r_t^{EUR} - \Delta s_t$ shows that conversion injects a common random variable — the FX return — into the margin. The map $r^{EUR} \mapsto r^{EUR} - \Delta s$ depends on a second stochastic input, so it is not a deterministic margin-wise transformation, and the copula of the converted pair genuinely differs from the copula of the local currency pair. The difference between the two is the FX co-movement.
+
+The design consequence: with sterling's depreciation concentrated at the split date, a mixed-currency comparison confounds (a) changes in equity dependence with (b) changes in the embedded FX component, and (b) is known to have changed violently at exactly the event under study. A common numeraire removes (b) by construction.
+
+**Choice of numeraire: GBP.** The research question is framed from the UK perspective. Did UK assets' dependence with the continent change, and GBP denomination is the dependence a sterling based investor actually faces. Practically, GBP as numeraire leaves the FTSE and XUDLERS series untouched; only the two Euronext series are transformed, so any conversion induced artifact sits in the control legs rather than the treated ones. The EUR numeraire is re-run as robustness in Part 4.
+
+One caveat carried forward: under the GBP numeraire, the converted Euronext returns contain $-\Delta s_t$ by construction, so the GBP/EUR–Euronext pairs would exhibit mechanical dependence. Those pairs are not in the study set for exactly this reason; the FX–equity pairs used (GBP/EUR against the FTSE indices) involve no converted leg. The cross-Channel equity pairs each contain one converted leg that is the point: they measure total investor facing dependence in a single currency.
+
+### What if a different numeraire? The unit with a dynamic
+
+The referendum was, before anything else, a shock to sterling, the unit this thesis measures everything in. That makes the numeraire question methodological rather than cosmetic, and it deserves a direct answer rather than a robustness footnote. Three claims could be made about the numeraire, in decreasing order of strength.
+
+**Invariance** — "the copula does not depend on the numeraire" is false, and provably so: the previous subsection shows conversion is not a margin-wise monotone transformation, so Sklar's invariance does not apply. Dependence measured in GBP, EUR, and USD are three genuinely different objects. Any study of cross-currency dependence that does not say which one it is measuring has not fully specified its estimand.
+
+**Irrelevance** — "the numeraire happens not to matter for this data" is not quite testable as stated, because the three objects differ by exactly the FX co-movement, which is nonzero. What is testable is the claim this thesis actually needs:
+
+**Qualitative robustness** the findings about structural change (which pairs broke, in which direction, at which cap tier) do not depend on the choice of unit. This is the claim Part 4 tests, and the choice of test currencies is deliberate. GBP and EUR are both interior to the event: one is the currency the referendum devalued, the other the currency it was devalued against. The USD rerun is the sharp one — a numeraire external to the event, converting both legs of every cross-Channel pair symmetrically through a currency the referendum did not target. If the mid-cap decoupling and the translation-channel activation survive measurement in dollars, they cannot be artifacts of denominating the world in a currency that was itself the crisis.
+
+One further fact motivates all this care, and it deserves to be stated as an exhibit rather than discovered in a table: **the numeraire itself broke.** The descriptive statistics below show GBP/EUR daily returns moving from excess kurtosis of about 1 and near-zero skew in the pre window to excess kurtosis near 21 and skew of $-1.6$ in the post window, a distributional regime change in the measuring stick, located at the split date. That is the concrete sense in which "the unit has a dynamic": the same instrument that denominates the panel is a casualty of the event under study, which is precisely why the common-numeraire discipline, and the external-numeraire check, are load-bearing rather than decorative.
+
+### Window definitions
+
+Let $\mathcal{T}$ be the set of panel trading days after calendar intersection. Fixed constants:
+
+- **Split date** $t_{\text{split}}$ — the first panel trading day strictly after the referendum (2016-06-23); expected 2016-06-24.
+- **Primary post window** $\mathcal{T}_{\text{post}} = \{t \in \mathcal{T} : t_{\text{split}} \le t \le \text{2020-02-21}\}$ — referendum to the last trading day before the COVID crash acceleration (Monday 2020-02-24). This keeps the primary comparison free of the one post-referendum event known to have moved dependence globally.
+- **Matched pre window** $\mathcal{T}_{\text{pre}}$ — the $|\mathcal{T}_{\text{post}}|$ panel trading days immediately preceding $t_{\text{split}}$. Matching by trading-day count (not calendar span) equalizes estimation precision across the two subsample fits.
+- **Robustness dates** (used in Part 4, fixed here): Article 50 trigger 2017-03-29; formal exit 2020-01-31; COVID crash start 2020-02-24; full post-sample end = last panel day.
+
+## R code
+
+### Packages
+
+```{r part0_packages}
+suppressPackageStartupMessages({
+  library(quantmod)    # Yahoo downloads
+  library(xts)         # time-indexed series
+  library(tidyverse)   # wrangling + ggplot
+  library(scales)      # axis formatting
+  library(patchwork)   # plot grids
+})
+```
+
+### Constants: every windowing decision, in one place
+
+```{r part0_constants}
+REFERENDUM_DATE       <- as.Date("2016-06-23")
+POST_END_PRIMARY      <- as.Date("2020-02-21")   # last trading day pre-COVID-crash
+ARTICLE50_DATE        <- as.Date("2017-03-29")   # Part 4 robustness
+EXIT_DATE             <- as.Date("2020-01-31")   # Part 4 robustness
+COVID_CRASH_DATE      <- as.Date("2020-02-24")   # Part 4 robustness
+SAMPLE_START          <- as.Date("2005-12-30")
+SAMPLE_END            <- as.Date("2025-12-31")
+NUMERAIRE             <- "GBP"                   # Part 4 flips this to "EUR"
+```
+
+### GBP/EUR: load XUDLERS and assert the quoting convention
+
+Robust date parsing: the BoE CSV has shipped with more than one date format; try the known formats in order and stop loudly if none fits, rather than letting NA dates propagate silently.
+
+```{r part0_xudlers}
+xudlers_df <- read.csv("XUDLERS.csv", stringsAsFactors = FALSE)
+
+parse_boe_dates <- function(x) {
+  # Four-digit-year formats FIRST. strptime ignores trailing characters, so
+  # "%d-%b-%y" applied to "23-Jun-2016" silently parses the year as "20"
+  # (-> 2020) and truncates the rest. Trying "%y" last, plus the validation
+  # below, makes that failure mode impossible to accept.
+  formats <- c("%d %b %Y", "%d-%b-%Y", "%Y-%m-%d", "%d/%m/%Y",
+               "%d %b %y", "%d-%b-%y")   # two-digit years last, always
+  for (fmt in formats) {
+    parsed <- as.Date(x, format = fmt)
+    if (any(is.na(parsed))) next
+    yrs <- as.integer(format(parsed, "%Y"))
+    # Validation: plausible years, and no duplicate dates (a daily FX
+    # series has exactly one row per date). Year-truncation collapses
+    # twenty years onto one and fails both checks loudly.
+    if (all(yrs >= 1975 & yrs <= 2030) && !anyDuplicated(parsed)) {
+      cat(sprintf("XUDLERS parsed with '%s': %s to %s (%d obs)\n",
+                  fmt, format(min(parsed)), format(max(parsed)),
+                  length(parsed)))
+      return(parsed)
+    }
+  }
+  stop("XUDLERS date parsing failed validation under all known formats.\n",
+       "   First raw values: ", paste(head(x, 3), collapse = ", "))
+}
+
+xudlers_df$Date <- parse_boe_dates(xudlers_df$Date)
+
+xudlers_xts <- xts(xudlers_df$ERS, order.by = xudlers_df$Date)
+colnames(xudlers_xts) <- "EURperGBP"
+
+# The sample must actually cover the event under study.
+stopifnot(min(index(xudlers_xts)) < REFERENDUM_DATE,
+          max(index(xudlers_xts)) > REFERENDUM_DATE)
+
+# --- Convention assertion -------------------------------------------------
+# XUDLERS is euros per pound. Sterling fell hard on 2016-06-24, so the last
+# quote on/before Jun 23 must exceed the first quote on/after Jun 24. Using
+# a window rather than exact dates makes the check robust to a missing day,
+# while still stopping loudly if the quoting convention is inverted.
+around   <- xudlers_xts["2016-06-16/2016-06-30"]
+pre_lvl  <- as.numeric(last(around[index(around) <= as.Date("2016-06-23")]))
+post_lvl <- as.numeric(first(around[index(around) >= as.Date("2016-06-24")]))
+stopifnot(length(pre_lvl) == 1, length(post_lvl) == 1, post_lvl < pre_lvl)
+cat(sprintf(
+  "Convention check passed: EUR/GBP %.4f (pre) -> %.4f (post), %+.2f%%\n",
+  pre_lvl, post_lvl, 100 * (post_lvl / pre_lvl - 1)))
+```
+
+### Equity indices: FTSE from before, Euronext new
+
+```{r part0_downloads, cache=TRUE}
+get_adj <- function(symbol, retries = 3, pause = 5) {
+  # Yahoo throttles rapid successive requests; a failed download is more
+  # often a 429 than a missing series. Retry with a pause before concluding
+  # anything about data availability.
+  for (attempt in seq_len(retries)) {
+    out <- tryCatch(
+      Ad(getSymbols(symbol, src = "yahoo",
+                    from = SAMPLE_START, to = SAMPLE_END,
+                    auto.assign = FALSE)),
+      error = function(e) NULL
+    )
+    if (!is.null(out)) return(out)
+    cat(sprintf("Download of %s failed (attempt %d/%d); retrying in %ds\n",
+                symbol, attempt, retries, pause))
+    Sys.sleep(pause)
+  }
+  stop(sprintf(
+    "Could not download %s after %d attempts. Check quantmod version
+     (>= 0.4.26), then Yahoo's history page for the symbol; if Yahoo does
+     not serve history, use the Euronext-direct fallback (Part 0 notes).",
+    symbol, retries))
+}
+
+ftse100_lvl <- get_adj("^FTSE");          Sys.sleep(2)
+ftse250_lvl <- get_adj("^FTMC");          Sys.sleep(2)
+n100_lvl    <- get_adj("^N100");          Sys.sleep(2)
+n150_lvl    <- get_adj("^N150")
+```
+
+### Coverage audit — before anything else touches the data
+
+The Next 150 is the least widely carried of the four indices. If its usable history starts late or is gap-ridden, that is a day-one design fact, not a footnote discovered during estimation.
+
+```{r part0_coverage}
+coverage_report <- function(x, label) {
+  idx  <- index(na.omit(x))
+  gaps <- as.numeric(diff(idx))
+  data.frame(
+    Series       = label,
+    First        = format(min(idx)),
+    Last         = format(max(idx)),
+    N_obs        = length(idx),
+    Max_gap_days = max(gaps),
+    N_gaps_gt5d  = sum(gaps > 5)    # gaps beyond a long weekend + holiday
+  )
+}
+
+coverage_table <- bind_rows(
+  coverage_report(xudlers_xts, "GBP/EUR (XUDLERS)"),
+  coverage_report(ftse100_lvl, "FTSE 100"),
+  coverage_report(ftse250_lvl, "FTSE 250"),
+  coverage_report(n100_lvl,    "Euronext 100"),
+  coverage_report(n150_lvl,    "Next 150")
+)
+knitr::kable(coverage_table,
+             caption = "Raw series coverage before alignment. Long gaps or a
+             late first observation in the Next 150 would force a design
+             decision here, not in Part 2.")
+```
+
+### Currency conversion: Euronext levels into GBP
+
+$P^{GBP} = P^{EUR}/S$ with $S$ = EUR per GBP. Conversion happens at the level stage, before differencing, on days where both the index level and the FX rate exist.
+
+```{r part0_convert}
+convert_to_gbp <- function(eur_level, fx_eur_per_gbp) {
+  merged <- merge(eur_level, fx_eur_per_gbp, join = "inner")
+  gbp <- merged[, 1] / merged[, 2]
+  colnames(gbp) <- sub("$", "_GBP", colnames(eur_level))
+  gbp
+}
+
+n100_gbp <- convert_to_gbp(n100_lvl, xudlers_xts)
+n150_gbp <- convert_to_gbp(n150_lvl, xudlers_xts)
+```
+
+A visual sanity check on the conversion around the referendum: in EUR the Euronext indices barely move on 2016-06-24 relative to the FTSE; in GBP they jump up mechanically because the denominator (sterling) fell. Seeing the expected asymmetry confirms the conversion direction.
+
+```{r part0_zoomfig, fig.height=3.6}
+#| fig-cap: "Euronext 100 in EUR versus GBP around the referendum. The GBP series jumps as sterling falls: the conversion is doing what the decomposition says it should."
+window_zoom <- "2016-05-01/2016-08-31"
+# join = "inner": n100_gbp only exists on BoE FX days, so an outer join
+# leaves NA on UK bank holidays (e.g. 2 May 2016, the window's first row);
+# first(Level) then indexes the GBP group by NA and erases the whole line.
+zoom_df <- merge(n100_lvl[window_zoom], n100_gbp[window_zoom],
+                 join = "inner") |>
+  fortify.zoo() |>
+  rename(Date = Index, EUR = 2, GBP = 3) |>
+  pivot_longer(-Date, names_to = "Denomination", values_to = "Level") |>
+  group_by(Denomination) |>
+  mutate(Level = Level / first(Level))  # index both to 1 for comparability
+
+ggplot(zoom_df, aes(Date, Level, colour = Denomination)) +
+  geom_line(linewidth = 0.5) +
+  geom_vline(xintercept = REFERENDUM_DATE,
+             linetype = "dashed", colour = "firebrick", alpha = 0.7) +
+  labs(title = "Euronext 100: same index, two numeraires",
+       x = NULL, y = "Level (indexed to 1 at window start)") +
+  theme_minimal(base_size = 10)
+```
+
+### Log returns and the aligned panel
+
+Inner join on the intersection of all five calendars, with explicit accounting of what the intersection costs.
+
+```{r part0_panel}
+logret <- function(x) na.omit(diff(log(x)))
+
+gbp_ret  <- logret(xudlers_xts); colnames(gbp_ret)  <- "GBP_EUR"
+f100_ret <- logret(ftse100_lvl); colnames(f100_ret) <- "FTSE100"
+f250_ret <- logret(ftse250_lvl); colnames(f250_ret) <- "FTSE250"
+n100_ret <- logret(n100_gbp);    colnames(n100_ret) <- "N100_GBP"
+n150_ret <- logret(n150_gbp);    colnames(n150_ret) <- "N150_GBP"
+
+returns <- merge(gbp_ret, f100_ret, f250_ret, n100_ret, n150_ret,
+                 join = "inner") |> na.omit()
+
+# --- Calendar cost accounting --------------------------------------------
+per_series_n <- c(nrow(gbp_ret), nrow(f100_ret), nrow(f250_ret),
+                  nrow(n100_ret), nrow(n150_ret))
+cat(sprintf("Aligned panel: %d trading days from %s to %s\n",
+            nrow(returns),
+            format(min(index(returns))), format(max(index(returns)))))
+cat(sprintf("Days dropped by intersection, per series: %s\n",
+            paste(per_series_n - nrow(returns), collapse = ", ")))
+```
+
+One timing caveat belongs on the record: FTSE closes at 16:30 London, Euronext at 16:30 CET (15:30 London), and XUDLERS is a London-close quote. The legs of each day's observation are therefore not perfectly synchronous. The one-hour offset is second-order for daily frequency dependence far smaller than the US–Europe asynchronicity the contagion literature routinely tolerates, but it is a known limitation, stated here once.
+
+### Window construction
+
+```{r part0_windows}
+panel_dates <- index(returns)
+
+t_split <- min(panel_dates[panel_dates > REFERENDUM_DATE])
+cat(sprintf("Split date (first panel day after referendum): %s\n",
+            format(t_split)))
+
+post_dates <- panel_dates[panel_dates >= t_split &
+                          panel_dates <= POST_END_PRIMARY]
+n_post <- length(post_dates)
+
+pre_pool <- panel_dates[panel_dates < t_split]
+stopifnot(length(pre_pool) >= n_post)
+pre_dates <- tail(pre_pool, n_post)   # matched trading-day count
+
+windows <- list(
+  pre  = returns[pre_dates, ],
+  post = returns[post_dates, ]
+)
+
+cat(sprintf("Primary post window: %s to %s (%d days)\n",
+            format(min(post_dates)), format(max(post_dates)), n_post))
+cat(sprintf("Matched pre window:  %s to %s (%d days)\n",
+            format(min(pre_dates)), format(max(pre_dates)),
+            length(pre_dates)))
+```
+
+### Descriptive statistics per window
+
+Annualized volatility and referendum day moves, the numbers the numeraire argument rests on, made concrete.
+
+```{r part0_desc}
+desc_stats <- function(ret_xts, label) {
+  data.frame(
+    Window   = label,
+    Series   = colnames(ret_xts),
+    N        = nrow(ret_xts),
+    Mean_ann = round(252 * colMeans(ret_xts), 4),
+    Vol_ann  = round(sqrt(252) * apply(ret_xts, 2, sd), 4),
+    Skew     = round(apply(ret_xts, 2, PerformanceAnalytics::skewness), 2),
+    Kurt     = round(apply(ret_xts, 2, PerformanceAnalytics::kurtosis), 2),
+    row.names = NULL
+  )
+}
+
+knitr::kable(
+  bind_rows(desc_stats(windows$pre,  "Pre"),
+            desc_stats(windows$post, "Post")),
+  caption = "Descriptive statistics by window, GBP numeraire throughout.")
+
+# Referendum-day return, per series — the size of the units problem
+ref_day <- returns[format(t_split), ]
+knitr::kable(
+  data.frame(Series = colnames(ref_day),
+             Return_pct = round(100 * as.numeric(ref_day), 2)),
+  caption = "Log returns on the first post-referendum trading day. The
+  GBP/EUR move is the FX component that would contaminate any
+  mixed-currency dependence comparison.")
+```
+
+### Save what Part 1 needs
+
+```{r part0_save}
+part0_output <- list(
+  returns_full = returns,        # full aligned panel, GBP numeraire
+  windows      = windows,        # $pre and $post primary windows
+  dates        = list(
+    t_split          = t_split,
+    referendum       = REFERENDUM_DATE,
+    post_end_primary = POST_END_PRIMARY,
+    article50        = ARTICLE50_DATE,
+    exit             = EXIT_DATE,
+    covid_crash      = COVID_CRASH_DATE
+  ),
+  numeraire    = NUMERAIRE,
+  fx_levels    = xudlers_xts,    # needed for EUR-numeraire rerun in Part 4
+  eur_levels   = list(n100 = n100_lvl, n150 = n150_lvl),
+  coverage     = coverage_table
+)
+saveRDS(part0_output, "part0_output.rds")
+
+cat("Part 0 complete. Aligned GBP-numeraire panel and window definitions",
+    "saved for Part 1.\n")
+```
+
+## Interpretation notes for Part 0
+
+**What the coverage table decides.** If the Next 150 first observation postdates the start of the matched pre window, the mid-cap cross-Channel pair runs on a shorter sample than the other three. A fact to state in the design chapter, not to discover during estimation. The fallback hierarchy: pull the series from Euronext directly; failing that, shorten the pre window for that pair only and say so.
+
+**What the dropped-day count means.** Every day dropped by the calendar intersection is a day where one market moved and the other could not respond until reopening. A large count would motivate a robustness check on two-day-aggregated returns (the Forbes–Rigobon solution to asynchronous trading); a small count makes the daily inner join defensible as-is.
+
+**What the referendum-day table shows.** The GBP/EUR return on 2016-06-24 is the single number that justifies the entire numeraire section: it is the common shock that would be injected into every mixed-currency pair at exactly the split date. With conversion done, that shock appears where it belongs. In the FX series and in the GBP value of continental holdings and nowhere else.
+
+# Part 1: Marginal modeling per series per subsample
+
+## Why Part 1 exists — and why it runs twice
+
+Copulas require marginally uniform inputs; the route from returns to uniforms is the same as ever: fit a marginal model, extract standardized residuals, push them through the fitted CDF (the PIT). What is new is that **everything runs separately on the pre and post windows** , ten fits (five series, two windows) instead of five.
+
+The reason is identification, not thoroughness. The thesis estimand is a change in the copula; marginal dynamics are nuisance parameters. Suppose the margins themselves broke at the referendum  volatility persistence shifted, the leverage asymmetry strengthened, tails thickened. Filtering both windows with one pooled GARCH fit would leave the post-window standardized residuals systematically mis-scaled relative to their assumed distribution; the PIT would produce non-uniform $u_t$ in at least one window; and the Part 3 equality test would attribute that marginal misspecification to a dependence change. Refitting per window lets the margins differ freely across the break, so whatever difference survives into the copula comparison is dependence, not leftover marginal structure. The margins are allowed to break precisely so that the copula test cannot be contaminated by their breaking.
+
+The cost is halved sample size per fit — 926 observations instead of ~5000. GARCH estimates on 926 daily observations are entirely standard, but parameter uncertainty is wider and the KS test has less power. Both facts are noted where they bite.
+
+## The math
+
+For each series $i$ and each window $w \in \{\text{pre}, \text{post}\}$:
+
+**Mean equation — ARMA(1,1):**
+
+$$r_t = \phi_0 + \phi_1 r_{t-1} + \theta_1 \varepsilon_{t-1} + \varepsilon_t, \qquad \varepsilon_t = \sigma_t z_t, \qquad z_t \overset{\text{i.i.d.}}{\sim} \text{Skewed-}t(\nu, \xi).$$
+
+**Variance equation — vanilla GARCH(1,1):**
+
+$$\sigma_t^2 = \omega + \alpha\varepsilon_{t-1}^2 + \beta\sigma_{t-1}^2.$$
+
+**Variance equation — GJR-GARCH(1,1):**
+
+$$\sigma_t^2 = \omega + \alpha\varepsilon_{t-1}^2 + \gamma\varepsilon_{t-1}^2\,\mathbb{1}\{\varepsilon_{t-1} < 0\} + \beta\sigma_{t-1}^2.$$
+
+**Persistence.** For vanilla GARCH, persistence is $\alpha + \beta$. For GJR under asymmetric innovations, the indicator activates with probability $P(z < 0)$ evaluated under the fitted skewed-$t$, so
+
+$$\text{persistence} = \alpha + \beta + \gamma \cdot P(z < 0), \qquad P(z<0) = F_{\hat\nu,\hat\xi}(0),$$
+
+not the symmetric-innovation shortcut $\alpha + \beta + \tfrac{1}{2}\gamma$.
+
+**PIT.** With $\hat z_t = \hat\varepsilon_t / \hat\sigma_t$ and $\hat F^{(i,w)}$ the fitted skewed-$t$ CDF,
+
+$$u_t^{(i,w)} = \hat F^{(i,w)}(\hat z_t).$$
+
+Under correct specification, $u_t^{(i,w)} \sim \text{Uniform}[0,1]$ within window $w$.
+
+**Model selection within each window.** GBP/EUR uses vanilla GARCH (FX returns rarely exhibit leverage; revalidated by its KS result, not assumed). Each equity series is fitted with both specifications, and GJR is selected iff it lowers AIC **and** improves the KS uniformity p-value — the same two-condition rule as in the full-sample pipeline, now applied window by window. Whether the Euronext indices need the leverage term at all is an empirical question the table below answers; the selection is made independently in each window, and a selection flip across windows (e.g., leverage needed post but not pre) is itself descriptive evidence of a marginal break.
+
+**Assumptions being invoked:**
+
+- Mean and variance stationarity *within each window* — weaker than full-sample stationarity, and exactly the weakening the design requires: the windows may differ; each window must be internally stable.
+- Correct innovation distribution per window; skewed-$t$ nests Normal and symmetric $t$, so the risk is understated tails, not the wrong family shape.
+- The Lilliefors caveat, carried over from the full-sample pipeline: KS p-values are computed against PITs built from estimated skewed-$t$ parameters, so the nominal null distribution is not exact and the reported p-values are conservative against rejection. Clean passes mean "no detectable misspecification," not proof of correctness, and with 926 observations, detectability is weaker than it was on 5000.
+
+## R code
+
+### Packages and specifications
+
+```{r part1_packages}
+suppressPackageStartupMessages({
+  library(rugarch)
+  library(fGarch)
+})
+
+spec_vanilla <- ugarchspec(
+  variance.model = list(model = "sGARCH", garchOrder = c(1, 1)),
+  mean.model     = list(armaOrder = c(1, 1), include.mean = TRUE),
+  distribution.model = "sstd"
+)
+spec_gjr <- ugarchspec(
+  variance.model = list(model = "gjrGARCH", garchOrder = c(1, 1)),
+  mean.model     = list(armaOrder = c(1, 1), include.mean = TRUE),
+  distribution.model = "sstd"
+)
+```
+
+### Helpers: PIT, persistence, and a guarded fit
+
+```{r part1_helpers}
+EPS_U <- 1e-6    # copula machinery breaks on exact 0/1
+
+pit_uniforms <- function(fit) {
+  z  <- as.numeric(residuals(fit, standardize = TRUE))
+  co <- coef(fit)
+  u  <- fGarch::psstd(z, nu = as.numeric(co["shape"]),
+                         xi = as.numeric(co["skew"]))
+  pmin(pmax(u, EPS_U), 1 - EPS_U)
+}
+
+persistence_of <- function(fit, model) {
+  co <- coef(fit)
+  if (model == "GJR-GARCH") {
+    # P(z < 0) under the FITTED skewed-t, not the symmetric 1/2 shortcut
+    p_neg <- fGarch::psstd(0, nu = as.numeric(co["shape"]),
+                              xi = as.numeric(co["skew"]))
+    as.numeric(co["alpha1"] + co["beta1"] + co["gamma1"] * p_neg)
+  } else {
+    as.numeric(co["alpha1"] + co["beta1"])
+  }
+}
+
+safe_ugarchfit <- function(spec, data) {
+  fit <- tryCatch(ugarchfit(spec, data = data, solver = "hybrid"),
+                  error = function(e) NULL)
+  # A fit that errored, or converged abnormally, is treated as unavailable
+  if (is.null(fit) || fit@fit$convergence != 0) return(NULL)
+  fit
+}
+```
+
+### Fit one series in one window, with in-window model selection
+
+```{r part1_fitone}
+EQUITY_SERIES <- c("FTSE100", "FTSE250", "N100_GBP", "N150_GBP")
+
+fit_marginal <- function(ret_xts, series, window_label) {
+  fit_v <- safe_ugarchfit(spec_vanilla, ret_xts)
+  stopifnot(!is.null(fit_v))  # vanilla failing to converge is a stop-and-look
+  u_v  <- pit_uniforms(fit_v)
+  ks_v <- ks.test(u_v, "punif")$p.value
+
+  out <- list(series = series, window = window_label,
+              model = "vanilla GARCH", fit = fit_v,
+              u = u_v, ks_vanilla = ks_v, ks_selected = ks_v,
+              gamma = NA_real_, gamma_t = NA_real_)
+
+  if (series %in% EQUITY_SERIES) {
+    fit_g <- safe_ugarchfit(spec_gjr, ret_xts)
+    if (!is.null(fit_g)) {
+      u_g  <- pit_uniforms(fit_g)
+      ks_g <- ks.test(u_g, "punif")$p.value
+      use_gjr <- infocriteria(fit_g)[1] < infocriteria(fit_v)[1] &&
+                 ks_g > ks_v
+      if (use_gjr) {
+        mc <- fit_g@fit$matcoef
+        out$model <- "GJR-GARCH"; out$fit <- fit_g
+        out$u <- u_g; out$ks_selected <- ks_g
+        out$gamma   <- mc["gamma1", 1]
+        out$gamma_t <- mc["gamma1", 1] / mc["gamma1", 2]
+      }
+    } else {
+      cat(sprintf("  [%s / %s] GJR did not converge; vanilla retained\n",
+                  series, window_label))
+    }
+  }
+  out$persistence <- persistence_of(out$fit, out$model)
+  out
+}
+```
+
+### Run all ten fits
+
+```{r part1_fits, cache=TRUE}
+part0_output <- readRDS("part0_output.rds")
+series_names <- colnames(part0_output$returns_full)
+
+marginal_fits <- list()
+for (w in c("pre", "post")) {
+  marginal_fits[[w]] <- lapply(
+    setNames(series_names, series_names),
+    function(s) fit_marginal(part0_output$windows[[w]][, s], s, w)
+  )
+}
+```
+
+### Summary table: the marginal landscape, both windows at once
+
+```{r part1_table}
+part1_summary <- bind_rows(lapply(unlist(marginal_fits, recursive = FALSE),
+  function(r) data.frame(
+    Window      = r$window,
+    Series      = r$series,
+    Model       = r$model,
+    Persistence = round(r$persistence, 4),
+    gamma       = round(r$gamma, 4),
+    gamma_t     = round(r$gamma_t, 2),
+    KS_vanilla  = round(r$ks_vanilla, 4),
+    KS_selected = round(r$ks_selected, 4),
+    row.names   = NULL
+  )))
+
+knitr::kable(part1_summary,
+  caption = "Marginal fits per series per window. Persistence for GJR uses
+  alpha + beta + gamma * P(z<0) under the fitted skewed-t. KS p-values are
+  conservative (Lilliefors caveat). A selected-model flip across windows is
+  descriptive evidence of a marginal break at the referendum.")
+```
+
+### PIT histograms — the visual audit
+
+```{r part1_pit_pre, fig.height=5}
+#| fig-cap: "PIT histograms, pre window. Flat = correctly specified marginal."
+par(mfrow = c(2, 3))
+for (s in series_names) {
+  hist(marginal_fits$pre[[s]]$u, breaks = 30,
+       main = sprintf("%s (pre)", s), xlab = "u", col = "steelblue")
+}
+par(mfrow = c(1, 1))
+```
+
+```{r part1_pit_post, fig.height=5}
+#| fig-cap: "PIT histograms, post window."
+par(mfrow = c(2, 3))
+for (s in series_names) {
+  hist(marginal_fits$post[[s]]$u, breaks = 30,
+       main = sprintf("%s (post)", s), xlab = "u", col = "steelblue")
+}
+par(mfrow = c(1, 1))
+```
+
+### Assemble the U matrices and save what Part 2 needs
+
+```{r part1_save}
+U_pre  <- sapply(marginal_fits$pre,  function(r) r$u)
+U_post <- sapply(marginal_fits$post, function(r) r$u)
+colnames(U_pre) <- colnames(U_post) <- series_names
+
+stopifnot(nrow(U_pre)  == nrow(part0_output$windows$pre),
+          nrow(U_post) == nrow(part0_output$windows$post))
+
+part1_output <- list(
+  U            = list(pre = U_pre, post = U_post),
+  fits         = marginal_fits,
+  summary      = part1_summary,
+  series_names = series_names
+)
+saveRDS(part1_output, "part1_output.rds")
+
+cat(sprintf("Part 1 complete. U matrices: pre %d x %d, post %d x %d.\n",
+            nrow(U_pre), ncol(U_pre), nrow(U_post), ncol(U_post)))
+```
+
+## Interpretation notes for Part 1
+
+**What the summary table decides.** Every series must pass the KS audit in both windows under its selected model. The copula comparison in Parts 2–3 is only as clean as the weaker of the two margins feeding it. A failure has an escalation path, in order: check whether the other variance specification passes; if not, the semiparametric fallback rank-based pseudo observations $u_t = \text{rank}(\hat z_t)/(n+1)$ on the standardized residuals replaces the parametric PIT for that series, at the cost of slightly less efficiency and with the bootstrap in Part 3 unchanged. The fallback is standard (Genest–Ghoudi–Rivest semiparametric estimation) and should be named in the text if invoked, not applied silently.
+
+**What the persistence column shows across windows.** Pre/post differences in persistence, $\gamma$, or tail thickness are the marginal echo of the thesis question. Instability appearing one layer below the copula. They are reported as description, not tested formally: the design does not need the margins to be stable, it needs them to be separately well specified.
+
+**What the post-window fits are absorbing.** The post window opens on the referendum crash and contains the October 2016 flash crash. The source of that 20.9 kurtosis in GBP/EUR. Expect the post-window skewed-$t$ fits to show lower $\hat\nu$ (thicker tails) and the GARCH recursions to start from an elevated first-day variance. That is the machinery working as intended: those events belong to the post-window data generating process under the current windowing convention, and the event-week exclusion in Part 4 will show how much of any Part 3 rejection they carry.
+
+# Part 2: Static copula estimation per pair per subsample
+
+## What Part 2 accomplishes and what it does not
+
+**Accomplishes:** estimates the dependence structure of each of the four study pairs within each window, under the assumption that dependence is constant inside a window. Re-runs the three-family comparison (Gaussian, Student-$t$, Clayton) separately per pair per window; extracts $\hat\rho$, $\hat\nu$, and $\hat\lambda_L$ from the Student-$t$ fits; and reports the pre/post differences descriptively.
+
+**Does not:** test anything. The pre/post differences displayed here are point estimates whose sampling variability is unquantified; Part 3 supplies the likelihood-ratio and bootstrap machinery that turns them into inference. Part 2's job is to put the eight fitted copulas on the table and check that the modeling choices (family, parameterization) are stable enough across windows for the Part 3 comparison to be well posed.
+
+**Why the family comparison runs per window rather than once.** Importing the full-sample conclusion ("Student-$t$ wins") would quietly assume the thing under study that the dependence structure is the same kind of object in both windows. Re-running the comparison inside each window costs six extra fits and buys a sharper statement: if Student-$t$ wins everywhere, the Part 3 equality test lives on $(\rho, \nu)$ within one family, which is clean; if the winning family changes across the break for some pair, that is not a nuisance but a finding arguably stronger evidence of structural change than any parameter shift, since it says the *shape* of the dependence changed, not just its strength.
+
+## The math
+
+For a bivariate copula with parameter vector $\theta$ fitted to window-$w$ pseudo-observations $\{(u_{1,t}, u_{2,t})\}_{t \in \mathcal{T}_w}$, the pseudo-log-likelihood is
+
+$$\ell_w(\theta) = \sum_{t \in \mathcal{T}_w} \log c(u_{1,t}, u_{2,t};\, \theta).$$
+
+**Gaussian copula** — one parameter $\rho \in (-1, 1)$; symmetric; zero tail dependence in both directions. With $x_i = \Phi^{-1}(u_i)$:
+
+$$c_{\text{Gauss}}(u_1, u_2; \rho) = \frac{1}{\sqrt{1 - \rho^2}} \exp\!\left(-\frac{\rho^2(x_1^2 + x_2^2) - 2\rho x_1 x_2}{2(1 - \rho^2)}\right).$$
+
+**Student-$t$ copula** — two parameters $(\rho, \nu)$; symmetric; positive tail dependence in both tails that grows as $\nu$ falls; converges to Gaussian as $\nu \to \infty$. Density given by the bivariate-$t$ / univariate-$t$ ratio via Sklar's decomposition.
+
+**Clayton copula** — one parameter $\theta > 0$; asymmetric; lower-tail dependence only:
+
+$$c_{\text{Clayton}}(u_1, u_2; \theta) = (1 + \theta)(u_1 u_2)^{-1-\theta}\left(u_1^{-\theta} + u_2^{-\theta} - 1\right)^{-2 - 1/\theta}.$$
+
+Clayton requires positive dependence by construction; for any pair whose empirical dependence is negative it fits poorly by design, and its AIC penalty is informative rather than a numerical accident.
+
+**Tail-dependence coefficients** (derived, not estimated):
+
+$$\lambda_L = \lim_{q \to 0^+} \Pr(U_2 \le q \mid U_1 \le q), \qquad \lambda_U = \lim_{q \to 1^-} \Pr(U_2 > q \mid U_1 > q),$$
+
+with closed forms: Gaussian $\lambda_L = \lambda_U = 0$; Student-$t$
+
+$$\lambda_L = \lambda_U = 2\, t_{\nu+1}\!\left(-\sqrt{\tfrac{(\nu+1)(1-\rho)}{1+\rho}}\right);$$
+
+Clayton $\lambda_L = 2^{-1/\theta}$, $\lambda_U = 0$.
+
+**Assumptions being invoked:**
+
+- Correct margins per window — validated in Part 1 (all ten KS passes).
+- Time invariance of $\theta$ within each window — a much weaker assumption than the full-sample invariance the old design leaned on, and the residual risk is acknowledged: if dependence drifts inside a window, the static fit estimates a window-average.
+- Approximate i.i.d. pseudo-observations after ARMA-GARCH filtering. Point estimates are consistent; the nominal standard errors and information criteria ignore both the filtering-stage estimation error and any residual serial dependence. Nothing in Part 2 is treated as a test for exactly this reason — formal inference waits for the Part 3 bootstrap.
+
+## R code
+
+### Setup: pairs and windows
+
+```{r part2_setup}
+suppressPackageStartupMessages(library(copula))
+
+part1_output <- readRDS("part1_output.rds")
+
+PAIRS <- list(
+  gbp_f100  = c("GBP_EUR", "FTSE100"),
+  gbp_f250  = c("GBP_EUR", "FTSE250"),
+  f100_n100 = c("FTSE100", "N100_GBP"),
+  f250_n150 = c("FTSE250", "N150_GBP")
+)
+PAIR_LABELS <- c(
+  gbp_f100  = "GBP/EUR – FTSE 100",
+  gbp_f250  = "GBP/EUR – FTSE 250",
+  f100_n100 = "FTSE 100 – N100",
+  f250_n150 = "FTSE 250 – N150"
+)
+
+U_pair_matrix <- function(window, pair_key) {
+  part1_output$U[[window]][, PAIRS[[pair_key]]]
+}
+```
+
+### Fit three families to one pair in one window
+
+```{r part2_fitthree}
+fit_three_families <- function(U_pair, pair_label, window_label) {
+  n_obs   <- nrow(U_pair)
+  tau_emp <- cor(U_pair[, 1], U_pair[, 2], method = "kendall")
+
+  fit_gauss <- fitCopula(normalCopula(dim = 2, dispstr = "un"),
+                         data = U_pair, method = "ml")
+  fit_t     <- fitCopula(tCopula(dim = 2, dispstr = "un",
+                                 df.fixed = FALSE),
+                         data = U_pair, method = "ml")
+  fit_clay  <- tryCatch(
+    fitCopula(claytonCopula(dim = 2), data = U_pair, method = "ml"),
+    error = function(e) NULL)
+
+  ll <- c(Gaussian    = as.numeric(logLik(fit_gauss)),
+          `Student-t` = as.numeric(logLik(fit_t)),
+          Clayton     = if (!is.null(fit_clay))
+                          as.numeric(logLik(fit_clay)) else NA_real_)
+  k <- c(1, 2, 1)
+
+  list(
+    table = tibble(
+      pair    = pair_label,
+      window  = window_label,
+      family  = names(ll),
+      logLik  = round(ll, 2),
+      AIC     = round(-2 * ll + 2 * k, 2),
+      BIC     = round(-2 * ll + k * log(n_obs), 2),
+      tau_emp = round(tau_emp, 4)
+    ),
+    fit_t = fit_t   # the Student-t object, kept for the detail table
+  )
+}
+```
+
+### Run all eight pair-window fits
+
+```{r part2_fits, cache=TRUE}
+static_fits     <- list()
+comparison_rows <- list()
+
+for (w in c("pre", "post")) {
+  for (pk in names(PAIRS)) {
+    res <- fit_three_families(U_pair_matrix(w, pk), PAIR_LABELS[pk], w)
+    static_fits[[w]][[pk]] <- res$fit_t
+    comparison_rows[[paste(w, pk, sep = "_")]] <- res$table
+  }
+}
+comparison_table <- bind_rows(comparison_rows)
+
+knitr::kable(comparison_table,
+  caption = "Static copula fits by family, pair, and window. Log-likelihood,
+  AIC, BIC computed on within-window pseudo-observations; empirical
+  Kendall's tau shown as a model-free anchor.")
+```
+
+### Which family wins, where?
+
+```{r part2_winners}
+best_family <- comparison_table |>
+  filter(!is.na(AIC)) |>
+  group_by(pair, window) |>
+  slice_min(AIC, n = 1) |>
+  ungroup() |>
+  select(pair, window, family, AIC) |>
+  pivot_wider(names_from = window, values_from = c(family, AIC))
+
+knitr::kable(best_family,
+  caption = "Best-fitting family per pair per window (lowest AIC). Family
+  stability across windows means the Part 3 equality test compares like
+  with like; a family flip would itself be evidence of structural change.")
+```
+
+### Student-t detail: the pre/post dependence landscape
+
+```{r part2_detail}
+lambda_L_t <- function(rho, nu) {
+  2 * pt(-sqrt((nu + 1) * (1 - rho) / (1 + rho)), df = nu + 1)
+}
+
+t_detail <- bind_rows(lapply(c("pre", "post"), function(w) {
+  bind_rows(lapply(names(PAIRS), function(pk) {
+    fit <- static_fits[[w]][[pk]]
+    rho <- as.numeric(coef(fit)["rho.1"])
+    nu  <- as.numeric(coef(fit)["df"])
+    U   <- U_pair_matrix(w, pk)
+    tibble(pair = PAIR_LABELS[pk], window = w,
+           rho = rho, nu = nu,
+           lambda_L = lambda_L_t(rho, nu),
+           tau_emp = cor(U[, 1], U[, 2], method = "kendall"))
+  }))
+}))
+
+t_wide <- t_detail |>
+  pivot_wider(names_from = window,
+              values_from = c(rho, nu, lambda_L, tau_emp)) |>
+  mutate(d_rho      = rho_post - rho_pre,
+         d_lambda_L = lambda_L_post - lambda_L_pre) |>
+  mutate(across(where(is.numeric), \(x) round(x, 4)))
+
+knitr::kable(t_wide,
+  caption = "Student-t parameters and derived lower tail dependence, pre
+  versus post, with raw differences. These deltas are the descriptive core
+  of the thesis; their sampling variability is quantified in Part 3, not
+  here.")
+```
+
+### Pseudo-observation scatters: the data behind the numbers
+
+```{r part2_scatters, fig.height=4.6}
+#| fig-cap: "Pseudo-observations per pair (columns) and window (rows). Corner clustering indicates tail dependence; its change across rows is what Part 3 tests."
+par(mfrow = c(2, 4), mar = c(3.5, 3.5, 2.5, 1))
+for (w in c("pre", "post")) {
+  for (pk in names(PAIRS)) {
+    U <- U_pair_matrix(w, pk)
+    plot(U, pch = ".", cex = 0.6, col = "steelblue",
+         main = sprintf("%s (%s)", PAIR_LABELS[pk], w),
+         cex.main = 0.75, xlab = "", ylab = "")
+  }
+}
+par(mfrow = c(1, 1))
+```
+
+### Save what Part 3 needs
+
+```{r part2_save}
+part2_output <- list(
+  U_pairs = lapply(c(pre = "pre", post = "post"), function(w)
+    lapply(setNames(names(PAIRS), names(PAIRS)),
+           function(pk) U_pair_matrix(w, pk))),
+  static_t_fits    = static_fits,
+  t_detail         = t_detail,
+  comparison_table = comparison_table,
+  best_family      = best_family,
+  pair_labels      = PAIR_LABELS,
+  pairs            = PAIRS
+)
+saveRDS(part2_output, "part2_output.rds")
+
+cat("Part 2 complete. Eight static copulas fitted;",
+    "pre/post dependence landscape tabled for Part 3.\n")
+```
+
+## Interpretation notes for Part 2
+
+**What to look for in the winners table.** Student-$t$ winning all eight cells is the expected and convenient outcome: Part 3 then tests equality of $(\rho, \nu)$ within one family. Watch the two FX–equity pairs — their dependence is weak, and when $|\rho|$ is small the $t$ copula's advantage over Gaussian rests entirely on tail thickness, so a Gaussian win in one window there would be unsurprising and would not wreck the design: the Part 3 test would simply be run on the $t$ family for comparability, with the family-comparison table cited as context.
+
+**What to look for in the detail table.** Three predictions worth checking against the deltas before any formal test. First, the cross-Channel pairs should carry high dependence in both windows (both legs are European equities in the same currency); the question is whether $\rho$ or $\lambda_L$ moved. Second, the GBP/EUR–FTSE 100 pair should show the translation-channel signature (negative or near-zero $\rho$), and if Brexit restructured that channel, the post value should differ visibly. Third, the gradient: if the mechanism is Brexit, $|d\lambda_L|$ should be larger for FTSE 250–N150 than for FTSE 100–N100. If the deltas already order that way descriptively, Part 5 will have something to formalize; if not, that is a result too.
+
+**What the scatters add.** The corner behavior is readable directly: a thickening lower-left corner post relative to pre is visual tail-dependence growth, before any parametric assumption. If the scatters and the $\lambda_L$ deltas disagree in direction, suspect the parametric fit before suspecting the data.
+
+# Part 3: The formal equality test
+
+## What Part 3 accomplishes and what it does not
+
+**Accomplishes:** converts the Part 2 deltas into inference. Three layers, in increasing order of credibility and decreasing order of familiarity: a likelihood-ratio test of pooled versus split Student-$t$ copulas (cheap, legible, nominal asymptotics); a nonparametric Cramér–von Mises test of copula equality with a permutation null, in the Rémillard–Scaillet (2009) tradition (assumption-light, the headline test); and percentile-bootstrap confidence intervals on the differences $\Delta\lambda_L$ and $\Delta\rho$ (the economically interpretable layer — magnitude, not just significance).
+
+**Does not:** attribute any detected change to Brexit. Part 3 answers "did the dependence structure change between these two windows"; the attribution argument, window sensitivity, alternative split dates, the cap-tier pattern  is the business of Parts 4 and 5.
+
+**Why three layers rather than one.** The LR test is what every reader expects and the easiest to interpret, but its $\chi^2$ reference is doubly nominal: the pseudo-observations carry estimation error from the Part 1 filtering (margins estimated, not known — the Genest–Ghoudi–Rivest correction problem), and the i.i.d. likelihood ignores any residual serial dependence. The permutation CvM test repairs both at the cost of parametric sharpness. The bootstrap CIs answer the question neither test answers: how big is the change, in the quantity the thesis actually cares about. Part 2 gives a concrete reason the third layer cannot be demoted to a supplement: the FTSE 100–N100 change is concentrated in the tails ($\rho$ flat, $\nu$ collapsed), and the CvM statistic integrates squared distance over the whole unit square, most of whose mass sits in the center where that pair barely moved. A tails-only break can leave a modest CvM footprint; the $\Delta\lambda_L$ interval is the instrument pointed at exactly that corner.
+
+## The math
+
+**Hypothesis.** For each pair, with $C^{\text{pre}}$ and $C^{\text{post}}$ the window copulas:
+
+$$H_0: C^{\text{pre}} = C^{\text{post}} \quad\text{vs.}\quad H_1: C^{\text{pre}} \ne C^{\text{post}}.$$
+
+Within the Student-$t$ family, $H_0$ is $(\rho^{\text{pre}}, \nu^{\text{pre}}) = (\rho^{\text{post}}, \nu^{\text{post}})$.
+
+**Layer 1 — Likelihood ratio.** With $\ell_{\text{pre}}$, $\ell_{\text{post}}$ the maximized within-window pseudo-log-likelihoods and $\ell_{\text{pool}}$ the maximum over the stacked sample under a common $(\rho, \nu)$:
+
+$$\text{LR} = 2\left(\ell_{\text{pre}} + \ell_{\text{post}} - \ell_{\text{pool}}\right) \overset{\text{nominal}}{\sim} \chi^2(2).$$
+
+The split model has four parameters, the pooled model two; the reference distribution is nominal for the reasons above and is reported as such, cross-checked against Layer 2.
+
+**Layer 2 — Permutation CvM.** The empirical copula of window $w$ with sample size $n_w$ is
+
+$$\hat C_w(u, v) = \frac{1}{n_w} \sum_{t \in \mathcal{T}_w} \mathbb{1}\{u_{1,t} \le u,\, u_{2,t} \le v\},$$
+
+and the test statistic is the Cramér–von Mises distance evaluated at a set of points $\{p_j\}$ drawn from the pooled sample:
+
+$$T = \frac{n_1 n_2}{n_1 + n_2} \cdot \frac{1}{J} \sum_{j=1}^{J} \left(\hat C_{\text{pre}}(p_j) - \hat C_{\text{post}}(p_j)\right)^2.$$
+
+Under $H_0$ and the approximate i.i.d. of filtered pseudo-observations, the window labels are exchangeable: the null distribution of $T$ is obtained by randomly reassigning the $n_1 + n_2$ observations to windows $B$ times and recomputing, with p-value $(1 + \#\{T_b \ge T\})/(B + 1)$. Rémillard and Scaillet (2009) develop this equality test with a multiplier bootstrap; the permutation implementation used here is the exchangeability version of the same idea, chosen for transparency. Two honest limitations: permutation destroys any serial dependence the filtering missed (consistent with the maintained i.i.d. approximation, but an approximation), and the CvM functional is center-weighted, with the consequence for tails-only breaks noted above.
+
+**Layer 3 — Bootstrap intervals on the differences.** For $\theta \in \{\lambda_L, \rho\}$, draw $B$ nonparametric bootstrap samples within each window (resampling rows of the pseudo-observation matrix), re-estimate the Student-$t$ copula on each draw, and form
+
+$$\widehat{\Delta\theta}^{(b)} = \hat\theta^{(b)}_{\text{post}} - \hat\theta^{(b)}_{\text{pre}}, \qquad b = 1, \ldots, B,$$
+
+with the 95% percentile interval given by the 2.5% and 97.5% quantiles of the draws. The bootstrap propagates the strong nonlinearity of $\lambda_L(\rho, \nu)$ automatically — important because $\nu$ is weakly identified when the fitted copula is near its Gaussian limit, which Part 2 shows is precisely the situation in the FTSE 100–N100 pre window ($\hat\nu \approx 24$). The expected symptom is a wide, right-skewed interval on $\lambda_L^{\text{pre}}$ and hence on its delta; the interval reports that fragility rather than hiding it.
+
+What the bootstrap does not capture: the sampling variability of the Part 1 marginal estimates feeding the pseudo-observations. A full two-stage bootstrap (resample returns, refit GARCH, re-PIT, refit copula) is the gold-standard extension and is noted as further work; for the window sizes here the filtering-stage contribution is second-order relative to the copula-stage variability the intervals do capture.
+
+## R code
+
+### Constants and the fast Student-t copula MLE
+
+`fitCopula` is used for the headline estimates; the resampling layers need thousands of refits, so the Student-$t$ copula log-likelihood is implemented directly (the same closed form used throughout) and maximized by unconstrained 2-d optimization with $\rho = \tanh(a)$, $\nu = e^c + 2$. A validation chunk confirms the fast MLE reproduces the Part 2 estimates.
+
+```{r part3_setup}
+N_PERM <- 1000    # permutation replications, CvM test
+N_BOOT <- 1000    # bootstrap replications, difference CIs
+J_EVAL <- 500     # CvM evaluation points (subsampled from pooled data)
+SEED   <- 20260723
+set.seed(SEED)
+
+part2_output <- readRDS("part2_output.rds")
+PAIRS       <- part2_output$pairs
+PAIR_LABELS <- part2_output$pair_labels
+
+neg_ll_t <- function(par, u1, u2) {
+  rho <- tanh(par[1])
+  nu  <- exp(par[2]) + 2
+  x1  <- qt(u1, df = nu)
+  x2  <- qt(u2, df = nu)
+  Q   <- (x1^2 - 2 * rho * x1 * x2 + x2^2) / (1 - rho^2)
+  ll  <- lgamma((nu + 2) / 2) + lgamma(nu / 2) -
+         2 * lgamma((nu + 1) / 2) -
+         0.5 * log(1 - rho^2) -
+         ((nu + 2) / 2) * log(1 + Q / nu) +
+         ((nu + 1) / 2) * (log(1 + x1^2 / nu) + log(1 + x2^2 / nu))
+  if (!all(is.finite(ll))) return(1e10)
+  -sum(ll)
+}
+
+fit_t_fast <- function(U, start_par = NULL) {
+  if (is.null(start_par)) {
+    tau0 <- cor(U[, 1], U[, 2], method = "kendall")
+    start_par <- c(atanh(sin(pi * tau0 / 2)), log(8 - 2))
+  }
+  opt <- optim(start_par, neg_ll_t, u1 = U[, 1], u2 = U[, 2],
+               method = "Nelder-Mead",
+               control = list(maxit = 2000, reltol = 1e-10))
+  list(rho = tanh(opt$par[1]), nu = exp(opt$par[2]) + 2,
+       loglik = -opt$value, par = opt$par)
+}
+
+lambda_L_t <- function(rho, nu) {
+  2 * pt(-sqrt((nu + 1) * (1 - rho) / (1 + rho)), df = nu + 1)
+}
+```
+
+### Validation: fast MLE against Part 2's fitCopula
+
+```{r part3_validation}
+validation <- bind_rows(lapply(c("pre", "post"), function(w) {
+  bind_rows(lapply(names(PAIRS), function(pk) {
+    U    <- part2_output$U_pairs[[w]][[pk]]
+    fast <- fit_t_fast(U)
+    ref  <- part2_output$static_t_fits[[w]][[pk]]
+    tibble(pair = PAIR_LABELS[pk], window = w,
+           rho_fast      = fast$rho,
+           rho_fitCopula = as.numeric(coef(ref)["rho.1"]),
+           nu_fast       = fast$nu,
+           nu_fitCopula  = as.numeric(coef(ref)["df"]))
+  }))
+})) |> mutate(across(where(is.numeric), \(x) round(x, 4)))
+
+knitr::kable(validation,
+  caption = "Fast MLE versus fitCopula on the eight headline fits.
+  Agreement to the third decimal licenses using the fast MLE inside the
+  resampling loops.")
+
+stopifnot(max(abs(validation$rho_fast - validation$rho_fitCopula)) < 0.01)
+```
+
+### Layer 1: likelihood-ratio test, pooled versus split
+
+```{r part3_lr, cache=TRUE}
+lr_one_pair <- function(pk) {
+  U_pre  <- part2_output$U_pairs$pre[[pk]]
+  U_post <- part2_output$U_pairs$post[[pk]]
+  f_pre  <- fit_t_fast(U_pre)
+  f_post <- fit_t_fast(U_post)
+  f_pool <- fit_t_fast(rbind(U_pre, U_post))
+  lr <- 2 * (f_pre$loglik + f_post$loglik - f_pool$loglik)
+  tibble(pair = PAIR_LABELS[pk],
+         ll_pre = f_pre$loglik, ll_post = f_post$loglik,
+         ll_pool = f_pool$loglik,
+         LR = lr,
+         p_nominal = pchisq(lr, df = 2, lower.tail = FALSE))
+}
+
+lr_table <- bind_rows(lapply(names(PAIRS), lr_one_pair)) |>
+  mutate(across(where(is.numeric), \(x) round(x, 4)))
+
+knitr::kable(lr_table,
+  caption = "Likelihood-ratio test of copula equality, pooled (2 params)
+  versus split (4 params). Nominal chi-squared(2) p-values; see text for
+  why they are nominal and how Layer 2 cross-checks them.")
+```
+
+### Layer 2: permutation Cramér–von Mises equality test
+
+```{r part3_cvm, cache=TRUE}
+emp_copula_at <- function(U, pts) {
+  # C_hat(p_j) for all j: mean over t of 1{u1 <= p_j1, u2 <= p_j2}
+  colMeans(outer(U[, 1], pts[, 1], "<=") & outer(U[, 2], pts[, 2], "<="))
+}
+
+cvm_stat <- function(U1, U2, pts) {
+  n1 <- nrow(U1); n2 <- nrow(U2)
+  d  <- emp_copula_at(U1, pts) - emp_copula_at(U2, pts)
+  (n1 * n2 / (n1 + n2)) * mean(d^2)
+}
+
+cvm_test_one_pair <- function(pk) {
+  U_pre  <- part2_output$U_pairs$pre[[pk]]
+  U_post <- part2_output$U_pairs$post[[pk]]
+  U_all  <- rbind(U_pre, U_post)
+  n1 <- nrow(U_pre); n <- nrow(U_all)
+
+  pts   <- U_all[sample(n, min(J_EVAL, n)), , drop = FALSE]
+  T_obs <- cvm_stat(U_pre, U_post, pts)
+
+  T_perm <- replicate(N_PERM, {
+    idx <- sample(n, n1)
+    cvm_stat(U_all[idx, , drop = FALSE],
+             U_all[-idx, , drop = FALSE], pts)
+  })
+  tibble(pair = PAIR_LABELS[pk],
+         T_cvm  = T_obs,
+         p_perm = (1 + sum(T_perm >= T_obs)) / (N_PERM + 1))
+}
+
+cvm_table <- bind_rows(lapply(names(PAIRS), cvm_test_one_pair)) |>
+  mutate(across(where(is.numeric), \(x) round(x, 4)))
+
+knitr::kable(cvm_table,
+  caption = "Permutation Cramér-von Mises test of copula equality
+  (Rémillard-Scaillet tradition; exchangeability null). Center-weighted by
+  construction: read alongside the tail-focused intervals below.")
+```
+
+### Layer 3: bootstrap intervals on the differences
+
+```{r part3_boot, cache=TRUE}
+boot_deltas_one_pair <- function(pk) {
+  U_pre  <- part2_output$U_pairs$pre[[pk]]
+  U_post <- part2_output$U_pairs$post[[pk]]
+  # Warm starts from the window MLEs stabilize the resampled fits
+  start_pre  <- fit_t_fast(U_pre)$par
+  start_post <- fit_t_fast(U_post)$par
+
+  draws <- t(replicate(N_BOOT, {
+    b_pre  <- fit_t_fast(U_pre[sample(nrow(U_pre), replace = TRUE), ],
+                         start_par = start_pre)
+    b_post <- fit_t_fast(U_post[sample(nrow(U_post), replace = TRUE), ],
+                         start_par = start_post)
+    c(d_rho    = b_post$rho - b_pre$rho,
+      d_lambda = lambda_L_t(b_post$rho, b_post$nu) -
+                 lambda_L_t(b_pre$rho, b_pre$nu))
+  }))
+
+  point_pre <- fit_t_fast(U_pre); point_post <- fit_t_fast(U_post)
+  tibble(
+    pair = PAIR_LABELS[pk],
+    d_rho_hat    = point_post$rho - point_pre$rho,
+    d_rho_lo     = quantile(draws[, "d_rho"], 0.025),
+    d_rho_hi     = quantile(draws[, "d_rho"], 0.975),
+    d_lambda_hat = lambda_L_t(point_post$rho, point_post$nu) -
+                   lambda_L_t(point_pre$rho, point_pre$nu),
+    d_lambda_lo  = quantile(draws[, "d_lambda"], 0.025),
+    d_lambda_hi  = quantile(draws[, "d_lambda"], 0.975)
+  )
+}
+
+boot_table <- bind_rows(lapply(names(PAIRS), boot_deltas_one_pair)) |>
+  mutate(across(where(is.numeric), \(x) round(x, 4)))
+
+knitr::kable(boot_table,
+  caption = "95% percentile-bootstrap intervals on the post-minus-pre
+  differences in rho and lambda_L (within-window row resampling, Student-t
+  refit per draw). An interval excluding zero is the magnitude-bearing
+  counterpart of a rejection.")
+```
+
+### The results assembled
+
+```{r part3_master}
+results_master <- lr_table |>
+  select(pair, LR, p_nominal) |>
+  left_join(cvm_table, by = "pair") |>
+  left_join(boot_table |>
+              select(pair, d_rho_hat, d_rho_lo, d_rho_hi,
+                     d_lambda_hat, d_lambda_lo, d_lambda_hi),
+            by = "pair")
+
+# Rendered as two tables: nine numeric columns plus labels overrun the
+# text width and collide. results_master itself stays intact for Parts 4-5.
+knitr::kable(results_master |> select(pair, LR, p_nominal, T_cvm, p_perm),
+  caption = "Part 3 results, tests: likelihood ratio (nominal chi-squared
+  p) and permutation Cramer-von Mises (exchangeability p) per pair.")
+
+knitr::kable(results_master |>
+               select(pair, d_rho_hat, d_rho_lo, d_rho_hi,
+                      d_lambda_hat, d_lambda_lo, d_lambda_hi),
+  caption = "Part 3 results, intervals: post-minus-pre differences with 95%
+  percentile-bootstrap bounds. Together with the tests table above, this is
+  the results chapter; Part 4 supplies the robustness variants.")
+```
+
+### Save what Parts 4 and 5 need
+
+```{r part3_save}
+part3_output <- list(
+  lr_table       = lr_table,
+  cvm_table      = cvm_table,
+  boot_table     = boot_table,
+  results_master = results_master,
+  constants      = list(N_PERM = N_PERM, N_BOOT = N_BOOT,
+                        J_EVAL = J_EVAL, seed = SEED)
+)
+saveRDS(part3_output, "part3_output.rds")
+
+cat("Part 3 complete. Equality tests and difference intervals",
+    "saved for Parts 4-5.\n")
+```
+
+## Interpretation notes for Part 3
+
+**How to read the three layers together.** Concordant rejections (small LR p, small permutation p, intervals excluding zero) are the clean case. The pre-registered discordant case is FTSE 100–N100: Part 2 shows its change living almost entirely in $\nu$, so a modest CvM p-value alongside a decisive LR rejection and a $\Delta\lambda_L$ interval excluding zero would not be a contradiction — it would be the center-weighted test and the tail-focused instrument each reporting what they are built to see. The reverse pattern (CvM rejects, LR does not) would instead suggest a change outside the Student-$t$ parameterization — a shape change the family cannot express — and would send the analysis back to the Part 2 family table.
+
+**Expected behavior of the intervals, stated before looking.** GBP/EUR–FTSE 100: the $\Delta\rho$ interval should sit clearly below zero (the activation finding); $\Delta\lambda_L$ is small either way because tail dependence is weak at low $|\rho|$. FTSE 100–N100: $\Delta\lambda_L$ is the headline, and its interval will be wide on account of the near-Gaussian pre window — whether it clears zero is the single most consequential number in Part 3. FTSE 250–N150: both deltas moderate; the interesting question is whether $\Delta\rho < 0$ survives the interval. GBP/EUR–FTSE 250: the design's implicit placebo — dependence near zero in both windows; intervals straddling zero here are evidence the machinery is not manufacturing breaks.
+
+**Multiple testing.** Four pairs, three layers. The thesis's protection is structural rather than procedural: Part 5 asks whether the pattern of results matches one economic mechanism, which is a stronger filter than any per-comparison correction. A Bonferroni footnote (4 pairs, $\alpha/4$) can be offered for completeness; with the p-values Part 2 leads one to expect, it is unlikely to change any call.
+
+**Runtime note.** The three cached chunks run roughly a thousand optimizer calls (LR + validation), four thousand empirical-copula evaluations (CvM), and eight thousand fast refits (bootstrap). On a laptop this is minutes, not hours; if the bootstrap chunk is the bottleneck, `N_BOOT` can be dropped to 500 with negligible effect on the interval endpoints at the reported precision.
+
+# Part 4: The robustness grid
+
+## Why Part 4 exists — three periods, not two
+
+The primary design treats the world as two static regimes separated by a knife-edge at the referendum. The advisor's critique of that picture is correct and constructive: there are really **three** periods — the old static regime, a dynamic **transition** in which the market gropes for prices, mandates are re-examined, and the participant population itself turns over, and then the new static regime. The primary post window opens on 2016-06-24 and therefore samples the transition as if it were the new world. Part 4's first axis turns that concern into a measurement: the **transition-exclusion profile** re-runs the entire pipeline with the post window starting 0, 5, 21, 63, and 126 trading days after the split, producing each pair's test results as a function of how much world-forming is excluded. A finding that only exists at exclusion zero is a transition artifact; a finding that is flat across the profile is a property of the new regime.
+
+One mechanical consequence of the matched-window design deserves to be stated here rather than discovered in the tables: because the pre window is always the most recent $n_w$ trading days before the split, shrinking the post window (by exclusion, or by an early post-end) also trims the **earliest** pre-window days. The profile therefore moves both windows — exclusion of the transition and recency of the pre window shift together — and the per-cell $\rho$ parameter table below exists so that any drift along the profile can be attributed to the correct side of the split.
+
+The remaining axes each target a specific way the primary result could be an artifact:
+
+| Cell | What it would expose |
+|------|----------------------|
+| Transition +5/+21/+63/+126 | Rejections carried by the world-forming period |
+| Full post (through COVID and after) | Fragility to the one global dependence event in the sample |
+| Post-pandemic window (Jul 2020 on) | Whether the Brexit-era structure persisted after COVID washed through |
+| Article 50 split | Whether later milestones, not the referendum, mark the break |
+| Formal-exit split | Same, for the legal exit (COVID-contaminated; labeled) |
+| EUR numeraire | Findings specific to measuring in sterling |
+| USD numeraire | Findings specific to measuring in either event currency |
+| Mixed currency (no conversion) | The units artifact itself, displayed |
+
+Two published anchors sharpen the split-date cells: Davies and Studnicka (2018) find the market reaction to five post-referendum Brexit milestones — including the Article 50 trigger — to be slight, implying the information was capitalized at the referendum. If the alternative-split cells here come back weaker than the referendum split, that is their event-study result reappearing at the dependence level, and it converts an unexplained robustness pattern into a corroborated mechanism claim.
+
+**What the grid reports, and why not everything.** Each cell refits the margins per window (the Part 1 discipline is not negotiable — a robustness cell with contaminated margins tests nothing), refits the Student-$t$ copula per pair per window, and reports the point deltas and the LR test. The permutation and bootstrap layers are not re-run per cell: at roughly one hour per cell they would price the grid out of existence, and Part 3 established that for the $\rho$-driven findings the LR and bootstrap layers agree, while the tail-driven finding is already known to be interval-fragile. The grid therefore tracks stability of point estimates and LR calls across cells; any cell that overturns a Part 3 conclusion earns the full three-layer treatment individually — a pre-registered escalation rule that is implemented, not merely stated, in the escalation chunk below.
+
+## The math of the numeraire cells
+
+All numeraire changes act on log returns directly, using the Part 0 decomposition. With $\Delta s_t$ the log return of EUR-per-GBP (the `GBP_EUR` panel column) and $\Delta u_t$ the log return of USD-per-GBP (Bank of England XUDLUSS, loaded here):
+
+- **EUR numeraire:** GBP-denominated returns gain $\Delta s_t$ ($r^{EUR} = r^{GBP} + \Delta s$); the Euronext legs recover their native EUR returns; the GBP/EUR series is a cross rate, unchanged.
+- **USD numeraire:** every equity leg gains $\Delta u_t$ ($r^{USD} = r^{GBP} + \Delta u$). Both legs of every pair are converted — the symmetric, event-external treatment.
+- **Mixed currency:** FTSE legs in native GBP, Euronext legs in native EUR ($r^{GBP} + \Delta s$), no alignment. This is the comparison the design forbids, run once on purpose: the difference between this cell and the baseline is the embedded FX component, and its size is the quantitative justification for Part 0.
+
+The equity legs' numeraire conversion adds a common FX return to both margins of a pair; by the Part 0 argument this changes the pair's copula, and no claim of numerical equality across numeraire cells is made or needed. The claim under test is qualitative: same pairs breaking, same directions, same cap-tier ordering.
+
+One scope note follows directly from the decomposition: under any non-GBP numeraire the FX–equity pairs acquire a converted equity leg containing a sterling exchange-rate return, which co-moves with the GBP/EUR leg by construction. The external-numeraire test is therefore well-posed only for the cross-Channel pairs; the FX-pair rows of the EUR and USD columns are tabulated for completeness and are read as the same artifact class as the mixed-currency cell, not as evidence for or against robustness.
+
+## R code
+
+### Cell machinery: margins, copula, LR — one function per cell
+
+```{r part4_setup}
+suppressPackageStartupMessages({
+  library(rugarch); library(fGarch)
+  # For standalone reruns after readRDS: the grid machinery also needs the
+  # wrangling/plot stack, which the full render loads in Part 0.
+  library(xts); library(tidyverse); library(patchwork)
+})
+
+part0_output <- readRDS("part0_output.rds")
+RET   <- part0_output$returns_full
+DATES <- part0_output$dates
+PAIRS <- list(gbp_f100  = c("GBP_EUR", "FTSE100"),
+              gbp_f250  = c("GBP_EUR", "FTSE250"),
+              f100_n100 = c("FTSE100", "N100_GBP"),
+              f250_n150 = c("FTSE250", "N150_GBP"))
+PAIR_LABELS <- c(gbp_f100  = "GBP/EUR – FTSE 100",
+                 gbp_f250  = "GBP/EUR – FTSE 250",
+                 f100_n100 = "FTSE 100 – N100",
+                 f250_n150 = "FTSE 250 – N150")
+EQUITY_COLS <- c("FTSE100", "FTSE250", "N100_GBP", "N150_GBP")
+EPS_U <- 1e-6
+
+# Specifications fixed at the Part 1 selections (unanimous across both
+# primary windows: GJR for all equities, vanilla for FX). The KS audit
+# below still runs per fit; a failure triggers the Part 1 escalation path
+# (rank-based pseudo-observations) automatically, and is flagged.
+spec_fx <- ugarchspec(variance.model = list(model = "sGARCH"),
+                      mean.model = list(armaOrder = c(1, 1)),
+                      distribution.model = "sstd")
+spec_eq <- ugarchspec(variance.model = list(model = "gjrGARCH"),
+                      mean.model = list(armaOrder = c(1, 1)),
+                      distribution.model = "sstd")
+
+fit_margin_cell <- function(ret, series) {
+  spec <- if (series %in% EQUITY_COLS) spec_eq else spec_fx
+  fit <- tryCatch(ugarchfit(spec, data = ret, solver = "hybrid"),
+                  error = function(e) NULL)
+  ok <- !is.null(fit) && fit@fit$convergence == 0
+  if (ok) {
+    z  <- as.numeric(residuals(fit, standardize = TRUE))
+    co <- coef(fit)
+    u  <- fGarch::psstd(z, nu = as.numeric(co["shape"]),
+                           xi = as.numeric(co["skew"]))
+    u  <- pmin(pmax(u, EPS_U), 1 - EPS_U)
+    ks <- ks.test(u, "punif")$p.value
+    if (ks >= 0.05) return(list(u = u, ks = ks, fallback = FALSE))
+  }
+  # Escalation path: rank-based pseudo-observations on standardized
+  # residuals if available, on raw returns if the fit itself failed.
+  z <- if (ok) as.numeric(residuals(fit, standardize = TRUE))
+       else as.numeric(ret)
+  u <- rank(z) / (length(z) + 1)
+  list(u = u, ks = if (ok) ks else NA_real_, fallback = TRUE)
+}
+
+# Fast Student-t copula MLE (identical to Part 3's; restated so Part 4
+# runs standalone after readRDS)
+neg_ll_t <- function(par, u1, u2) {
+  rho <- tanh(par[1]); nu <- exp(par[2]) + 2
+  x1 <- qt(u1, df = nu); x2 <- qt(u2, df = nu)
+  Q  <- (x1^2 - 2 * rho * x1 * x2 + x2^2) / (1 - rho^2)
+  ll <- lgamma((nu + 2) / 2) + lgamma(nu / 2) - 2 * lgamma((nu + 1) / 2) -
+        0.5 * log(1 - rho^2) - ((nu + 2) / 2) * log(1 + Q / nu) +
+        ((nu + 1) / 2) * (log(1 + x1^2 / nu) + log(1 + x2^2 / nu))
+  if (!all(is.finite(ll))) return(1e10)
+  -sum(ll)
+}
+fit_t_fast <- function(U, start_par = NULL) {
+  if (is.null(start_par)) {
+    tau0 <- cor(U[, 1], U[, 2], method = "kendall")
+    start_par <- c(atanh(sin(pi * tau0 / 2)), log(6))
+  }
+  opt <- optim(start_par, neg_ll_t, u1 = U[, 1], u2 = U[, 2],
+               method = "Nelder-Mead",
+               control = list(maxit = 2000, reltol = 1e-10))
+  list(rho = tanh(opt$par[1]), nu = exp(opt$par[2]) + 2,
+       loglik = -opt$value, par = opt$par)
+}
+lambda_L_t <- function(rho, nu)
+  2 * pt(-sqrt((nu + 1) * (1 - rho) / (1 + rho)), df = nu + 1)
+
+# --- Window construction and margins, factored out of run_cell so the ----
+# --- escalation chunk can rebuild any cell's windows from its spec.   ----
+build_windows <- function(panel, pre_boundary, post_start, post_end,
+                          max_n = 926) {
+  d <- index(panel)
+  post_dates <- d[d >= post_start & d <= post_end]
+  if (length(post_dates) > max_n) post_dates <- head(post_dates, max_n)
+  pre_pool <- d[d < pre_boundary]
+  n_w <- min(length(post_dates), length(pre_pool))
+  post_dates <- head(post_dates, n_w)
+  pre_dates  <- tail(pre_pool, n_w)
+  list(pre = panel[pre_dates, ], post = panel[post_dates, ])
+}
+
+cell_margins <- function(win) {
+  # Each margin is fitted ONCE; u, KS, and fallback flag are extracted from
+  # the same fit object (the earlier draft refit every margin twice — once
+  # for the U matrix and once for the audit — doubling the grid's runtime
+  # for identical output).
+  fits <- lapply(win, function(w)
+    lapply(setNames(colnames(w), colnames(w)),
+           function(s) fit_margin_cell(w[, s], s)))
+  U <- lapply(fits, function(f) sapply(f, `[[`, "u"))
+  ks_all <- unlist(lapply(fits, function(f) sapply(f, `[[`, "ks")))
+  fb_all <- unlist(lapply(fits, function(f) sapply(f, `[[`, "fallback")))
+  list(U = U,
+       min_ks     = suppressWarnings(min(ks_all, na.rm = TRUE)),
+       n_fallback = sum(fb_all))
+}
+
+run_cell <- function(cell_label, spec) {
+  win <- do.call(build_windows, spec)
+  mg  <- cell_margins(win)
+  n_w <- nrow(win$pre)
+
+  bind_rows(lapply(names(PAIRS), function(pk) {
+    cols   <- PAIRS[[pk]]
+    f_pre  <- fit_t_fast(mg$U$pre[, cols])
+    f_post <- fit_t_fast(mg$U$post[, cols])
+    f_pool <- fit_t_fast(rbind(mg$U$pre[, cols], mg$U$post[, cols]))
+    lr <- 2 * (f_pre$loglik + f_post$loglik - f_pool$loglik)
+    tibble(cell = cell_label, pair = PAIR_LABELS[pk], n_per_window = n_w,
+           rho_pre = f_pre$rho, rho_post = f_post$rho,
+           nu_pre  = f_pre$nu,  nu_post  = f_post$nu,
+           d_rho = f_post$rho - f_pre$rho,
+           d_lambda_L = lambda_L_t(f_post$rho, f_post$nu) -
+                        lambda_L_t(f_pre$rho, f_pre$nu),
+           LR = lr, p_LR = pchisq(lr, 2, lower.tail = FALSE),
+           min_KS = mg$min_ks, n_fallback = mg$n_fallback)
+  }))
+}
+```
+
+### Numeraire panels
+
+```{r part4_panels}
+ds <- RET$GBP_EUR    # log return of EUR-per-GBP
+
+# EUR numeraire: every equity leg gains ds; the GBP/EUR column is a cross
+# rate and is unchanged. Column names are deliberately kept identical to
+# the baseline panel (despite the *_GBP suffixes now denoting EUR-
+# denominated series) so the PAIRS machinery applies unmodified.
+panel_eur <- RET
+for (s in EQUITY_COLS) panel_eur[, s] <- RET[, s] + ds
+
+# Mixed currency: Euronext legs back to native EUR, FTSE legs native GBP.
+# Deliberately unaligned units — the comparison the design forbids.
+panel_mixed <- RET
+for (s in c("N100_GBP", "N150_GBP")) panel_mixed[, s] <- RET[, s] + ds
+
+# USD numeraire requires XUDLUSS (BoE, USD per GBP). Guarded: the cell is
+# skipped with a message if the CSV is not present yet.
+panel_usd <- NULL
+if (file.exists("XUDLUSS.csv")) {
+  uss <- read.csv("XUDLUSS.csv", stringsAsFactors = FALSE)
+  parse_boe <- function(x) {
+    for (fmt in c("%d %b %Y", "%d-%b-%Y", "%Y-%m-%d", "%d/%m/%Y",
+                  "%d %b %y", "%d-%b-%y")) {
+      p <- as.Date(x, format = fmt)
+      if (any(is.na(p))) next
+      yrs <- as.integer(format(p, "%Y"))
+      if (all(yrs >= 1975 & yrs <= 2030) && !anyDuplicated(p)) return(p)
+    }
+    stop("XUDLUSS date parsing failed validation.")
+  }
+  uss_xts <- xts(uss[[2]], order.by = parse_boe(uss$Date))
+  du <- na.omit(diff(log(uss_xts))); colnames(du) <- "dUSD"
+  m  <- merge(RET, du, join = "inner") |> na.omit()
+  panel_usd <- m[, colnames(RET)]
+  for (s in EQUITY_COLS) panel_usd[, s] <- m[, s] + m[, "dUSD"]
+  cat(sprintf("XUDLUSS loaded: USD-numeraire panel %d days, %s to %s.\n",
+              nrow(panel_usd), format(min(index(panel_usd))),
+              format(max(index(panel_usd)))))
+} else {
+  cat("XUDLUSS.csv not found: USD-numeraire cell skipped this render.",
+      "Download the XUDLUSS series from the Bank of England database",
+      "into the project directory and re-render.\n")
+}
+```
+
+### The grid
+
+```{r part4_grid, cache=TRUE}
+#| cache.extra: !expr file.exists("XUDLUSS.csv")
+# The cache.extra option ties this chunk's cache to the presence of
+# XUDLUSS.csv: dropping the file into the project directory invalidates
+# the cache and forces the grid (and its USD cell) to actually re-run,
+# instead of silently serving the cached USD-less grid.
+
+t_split  <- DATES$t_split
+POST_END <- DATES$post_end_primary
+d_all    <- index(RET)
+skip_days <- function(k) d_all[which(d_all == t_split) + k]
+
+# Every cell is a named spec so the escalation chunk below can rebuild any
+# cell's windows exactly. max_n defaults to 926 inside build_windows.
+CELL_SPECS <- list(
+  "baseline"        = list(panel = RET, pre_boundary = t_split,
+                           post_start = t_split, post_end = POST_END),
+  "transition +5"   = list(panel = RET, pre_boundary = t_split,
+                           post_start = skip_days(5),   post_end = POST_END),
+  "transition +21"  = list(panel = RET, pre_boundary = t_split,
+                           post_start = skip_days(21),  post_end = POST_END),
+  "transition +63"  = list(panel = RET, pre_boundary = t_split,
+                           post_start = skip_days(63),  post_end = POST_END),
+  "transition +126" = list(panel = RET, pre_boundary = t_split,
+                           post_start = skip_days(126), post_end = POST_END),
+  "full post (COVID in)" = list(panel = RET, pre_boundary = t_split,
+                           post_start = t_split, post_end = max(d_all),
+                           max_n = Inf),
+  "post-pandemic"   = list(panel = RET, pre_boundary = t_split,
+                           post_start = as.Date("2020-07-01"),
+                           post_end = max(d_all)),
+  "split: Article 50" = list(panel = RET, pre_boundary = DATES$article50,
+                           post_start = DATES$article50, post_end = POST_END),
+  "split: formal exit (COVID-contaminated)" =
+                      list(panel = RET, pre_boundary = DATES$exit,
+                           post_start = DATES$exit, post_end = max(d_all)),
+  "EUR numeraire"   = list(panel = panel_eur, pre_boundary = t_split,
+                           post_start = t_split, post_end = POST_END),
+  "mixed currency (no conversion)" =
+                      list(panel = panel_mixed, pre_boundary = t_split,
+                           post_start = t_split, post_end = POST_END)
+)
+
+if (!is.null(panel_usd)) {
+  usd_split <- min(index(panel_usd)[index(panel_usd) > DATES$referendum])
+  CELL_SPECS[["USD numeraire"]] <-
+    list(panel = panel_usd, pre_boundary = usd_split,
+         post_start = usd_split, post_end = POST_END)
+}
+
+grid <- bind_rows(lapply(names(CELL_SPECS), function(cl)
+          run_cell(cl, CELL_SPECS[[cl]]))) |>
+  mutate(across(where(is.numeric), \(x) round(x, 4)))
+
+# Lookup helper for prose: one grid row by cell label and pair key.
+gcell <- function(cl, pk) grid[grid$cell == cl & grid$pair == PAIR_LABELS[[pk]], ]
+fmt_p <- function(p) ifelse(p < 1e-4, "<0.0001", sprintf("%.4f", p))
+```
+
+### Results: the full grid, then the two decision views
+
+```{r part4_gridtable}
+knitr::kable(grid |>
+    select(cell, pair, n_per_window, d_rho, d_lambda_L, p_LR, min_KS,
+           n_fallback),
+  caption = "The robustness grid: post-minus-pre deltas and LR p-values
+  per pair per cell. min_KS is the worst marginal KS p-value among the ten
+  fits feeding the cell; n_fallback counts margins escalated to rank-based
+  pseudo-observations (expected nonzero only in COVID-bearing cells).")
+```
+
+```{r part4_profile, fig.height=6}
+#| fig-cap: "The transition-exclusion profile: LR p-values (log scale, top) and rho deltas (bottom) as the post window starts 0-126 trading days after the split. Flat lines are regime properties; lines that die at zero exclusion would have been transition artifacts."
+prof <- grid |>
+  filter(grepl("^(baseline|transition)", cell)) |>
+  mutate(skip = as.integer(ifelse(cell == "baseline", 0,
+                                  sub("transition \\+", "", cell))))
+
+p1 <- ggplot(prof, aes(skip, p_LR, colour = pair)) +
+  geom_line() + geom_point(size = 1.6) +
+  geom_hline(yintercept = 0.05, linetype = "dashed", colour = "grey40") +
+  scale_y_log10() +
+  labs(x = NULL, y = "LR p-value (log)") +
+  theme_minimal(base_size = 10) + theme(legend.position = "none")
+
+p2 <- ggplot(prof, aes(skip, d_rho, colour = pair)) +
+  geom_line() + geom_point(size = 1.6) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  labs(x = "Trading days of transition excluded", y = expression(Delta*rho),
+       colour = NULL) +
+  theme_minimal(base_size = 10) + theme(legend.position = "bottom")
+
+p1 / p2
+```
+
+```{r part4_profparams}
+# Window-level parameters along the profile: because the matched pre
+# window trims from the FRONT as exclusion grows, drift along the profile
+# can originate on either side of the split. This table attributes it.
+knitr::kable(prof |>
+    arrange(pair, skip) |>
+    select(pair, skip, n_per_window, rho_pre, rho_post, nu_pre, nu_post),
+  caption = "Per-cell Student-t parameters along the transition-exclusion
+  profile. Movement in rho_pre reflects the pre window's shifting start
+  date (a matched-length mechanical effect); movement in rho_post reflects
+  the composition of the sampled post regime.")
+```
+
+```{r part4_numview}
+num_cells <- intersect(c("baseline", "EUR numeraire", "USD numeraire",
+                         "mixed currency (no conversion)"), grid$cell)
+num_view <- grid |>
+  filter(cell %in% num_cells) |>
+  select(cell, pair, d_rho, p_LR) |>
+  pivot_wider(names_from = cell, values_from = c(d_rho, p_LR))
+
+knitr::kable(num_view,
+  caption = "The numeraire view: rho deltas and LR p-values across
+  measurement currencies. The qualitative-robustness claim is that the
+  baseline, EUR, and USD columns agree on which pairs broke and in which
+  direction; the mixed-currency column is expected to DISAGREE on the
+  cross-Channel pairs — that disagreement is the units artifact, displayed.
+  Note: the two FX-pair rows of the mixed-currency column equal the
+  baseline by construction (only the Euronext legs are de-converted), and
+  the FX-pair rows of the EUR and USD columns carry a converted equity leg
+  containing a sterling rate — both sit outside the scope of the
+  qualitative-robustness claim (see text).")
+```
+
+### Escalation: cells that cross the Part 3 call get the bootstrap layer
+
+```{r part4_escalation, cache=TRUE}
+# Pre-registered rule, implemented: any transition-profile cell whose LR
+# call crosses the 5% line on a pair that rejected in Part 3 gets the
+# bootstrap interval layer re-run on that cell's own windows. The profile
+# cells are the ones sharing the baseline estimand; the COVID, split-date,
+# and numeraire cells deliberately change the estimand, so an LR flip
+# there is a finding to interpret, not a fragility to adjudicate.
+part3_output <- readRDS("part3_output.rds")
+N_BOOT_ESC <- 1000
+set.seed(20260723)
+
+baseline_rejects <- part3_output$lr_table |>
+  filter(p_nominal < 0.05) |> pull(pair)
+
+flagged <- grid |>
+  filter(grepl("^transition", cell),
+         pair %in% baseline_rejects,
+         p_LR > 0.05)
+
+escalate_cell <- function(cell_label, pair_label) {
+  pk   <- names(PAIR_LABELS)[PAIR_LABELS == pair_label]
+  spec <- CELL_SPECS[[cell_label]]
+  win  <- do.call(build_windows, spec)
+  mg   <- cell_margins(win)
+  U_pre  <- mg$U$pre[,  PAIRS[[pk]]]
+  U_post <- mg$U$post[, PAIRS[[pk]]]
+  start_pre  <- fit_t_fast(U_pre)$par
+  start_post <- fit_t_fast(U_post)$par
+  draws <- t(replicate(N_BOOT_ESC, {
+    b_pre  <- fit_t_fast(U_pre[sample(nrow(U_pre), replace = TRUE), ],
+                         start_par = start_pre)
+    b_post <- fit_t_fast(U_post[sample(nrow(U_post), replace = TRUE), ],
+                         start_par = start_post)
+    c(d_rho    = b_post$rho - b_pre$rho,
+      d_lambda = lambda_L_t(b_post$rho, b_post$nu) -
+                 lambda_L_t(b_pre$rho, b_pre$nu))
+  }))
+  p_pre <- fit_t_fast(U_pre); p_post <- fit_t_fast(U_post)
+  tibble(cell = cell_label, pair = pair_label,
+         d_rho_hat    = p_post$rho - p_pre$rho,
+         d_rho_lo     = quantile(draws[, "d_rho"], 0.025),
+         d_rho_hi     = quantile(draws[, "d_rho"], 0.975),
+         d_lambda_hat = lambda_L_t(p_post$rho, p_post$nu) -
+                        lambda_L_t(p_pre$rho, p_pre$nu),
+         d_lambda_lo  = quantile(draws[, "d_lambda"], 0.025),
+         d_lambda_hi  = quantile(draws[, "d_lambda"], 0.975))
+}
+
+if (nrow(flagged) > 0) {
+  esc_table <- bind_rows(mapply(escalate_cell,
+                                flagged$cell, flagged$pair,
+                                SIMPLIFY = FALSE)) |>
+    mutate(across(where(is.numeric), \(x) round(x, 4)))
+  knitr::kable(esc_table,
+    caption = "Escalated cells: 95% percentile-bootstrap intervals on the
+    deltas, computed on the flagged cell's own windows. A d_rho interval
+    excluding zero classifies the LR p-drift as a power/composition effect
+    rather than effect decay; an interval straddling zero would overturn
+    the Part 3 call for that window configuration and be reported as such.")
+} else {
+  esc_table <- NULL
+  cat("No transition-profile cell crossed the 5% LR line on a",
+      "Part 3-rejecting pair; no escalation required this render.\n")
+}
+```
+
+### Save what Part 5 needs
+
+```{r part4_save}
+part4_output <- list(grid = grid,
+                     transition_profile = prof,
+                     numeraire_view = num_view,
+                     escalation = esc_table,
+                     cell_specs_names = names(CELL_SPECS))
+saveRDS(part4_output, "part4_output.rds")
+cat("Part 4 complete. Robustness grid saved for Part 5.\n")
+```
+
+## Reading the rendered grid
+
+The reading order pre-registered for this grid: (1) is the transition profile flat for the two headline pairs; (2) does the USD column agree with baseline on signs and LR calls; (3) do any audit columns flag COVID-bearing cells. The numbers below are pulled from the grid object at render time, so this section cannot disagree with the tables.
+
+**The profile.** GBP/EUR–FTSE 100 is unambiguous: $\Delta\rho$ runs from `r gcell("baseline","gbp_f100")$d_rho` at exclusion zero to `r gcell("transition +126","gbp_f100")$d_rho` at +126, with the LR p-value below $10^{-4}$ at every exclusion — the activation is not merely flat across the profile but deepens as the post window concentrates on the later regime, consistent with referendum-week days (when sterling and the FTSE 100 fell together) pulling $\rho$ toward positive at exclusion zero. FTSE 250–N150 reads differently: the point estimate itself attenuates along the profile — $\Delta\rho$ `r gcell("baseline","f250_n150")$d_rho` at exclusion zero to `r gcell("transition +126","f250_n150")$d_rho` at +126, roughly half — while the LR p drifts from `r fmt_p(gcell("baseline","f250_n150")$p_LR)` to `r fmt_p(gcell("transition +126","f250_n150")$p_LR)`. The attribution table locates the movement on the post side: $\rho_{\text{post}}$ recovers from `r gcell("baseline","f250_n150")$rho_post` to `r gcell("transition +126","f250_n150")$rho_post` while $\rho_{\text{pre}}$ barely moves, so a material share of the mid-cap *correlation* decoupling is concentrated in the first six months after the vote. The rejection still holds through +63 (p = `r fmt_p(gcell("transition +63","f250_n150")$p_LR)`), and $\Delta\lambda_L$ moves the opposite way — `r gcell("baseline","f250_n150")$d_lambda_L` at zero to `r gcell("transition +126","f250_n150")$d_lambda_L` at +126 — so what fades with exclusion is the correlation component of the mid-cap break while the tail component strengthens. The cap-tier ordering on $|\Delta\rho|$ (mid-cap larger than large-cap) holds at every exclusion regardless; the escalation verdict below adjudicates the flagged cell on its own windows.
+
+```{r part4_esc_reading, results='asis'}
+if (!is.null(esc_table)) {
+  for (i in seq_len(nrow(esc_table))) {
+    r <- esc_table[i, ]
+    verdict <- if (r$d_rho_lo > 0 || r$d_rho_hi < 0)
+      paste("excludes zero, so the LR p-drift is classified as a",
+            "power/composition effect and the Part 3 call stands for",
+            "this configuration")
+    else
+      paste("straddles zero, so by the pre-registered rule the Part 3",
+            "call does not carry to this window configuration; the",
+            "mid-cap correlation finding is reported as partially",
+            "transition-concentrated rather than window-robust, with the",
+            "primary (exclusion-zero) result unchanged on its own",
+            "three-layer verdict")
+    cat(sprintf(paste0(
+      "**Escalation verdict — %s, %s.** On this cell's own windows the ",
+      "bootstrap $\\Delta\\rho$ interval is [%.4f, %.4f] around a point ",
+      "estimate of %.4f, and the $\\Delta\\lambda_L$ interval is ",
+      "[%.4f, %.4f]. The $\\Delta\\rho$ interval %s.\n\n"),
+      r$cell, r$pair, r$d_rho_lo, r$d_rho_hi, r$d_rho_hat,
+      r$d_lambda_lo, r$d_lambda_hi, verdict))
+  }
+} else {
+  cat("**Escalation verdict.** No profile cell crossed the 5% line on a",
+      "Part 3-rejecting pair; the profile is adjudicated as window-robust",
+      "without further resampling.\n")
+}
+```
+
+
+**The placebo along the profile.** GBP/EUR–FTSE 250 stays null at every exclusion, but its delta drifts monotonically (from `r gcell("baseline","gbp_f250")$d_rho` to `r gcell("transition +126","gbp_f250")$d_rho`, p = `r fmt_p(gcell("transition +126","gbp_f250")$p_LR)` at +126) and rejects outright at the Article 50 split ($\Delta\rho$ = `r gcell("split: Article 50","gbp_f250")$d_rho`, p = `r fmt_p(gcell("split: Article 50","gbp_f250")$p_LR)`). Read with the per-cell parameter table, this is consistent with a gradual activation of the mid-cap translation channel through 2017–2019 as hard-Brexit probability repriced domestic exposure — the placebo is clean *at the referendum horizon* and its later drift is itself mechanism-consistent texture, though the shifting pre window contributes and the attribution table should be cited when this is discussed in Part 5.
+
+**The split-date cells, by pair class.** The attenuation prediction holds for the cross-Channel pairs — both are null at the Article 50 split (p = `r fmt_p(gcell("split: Article 50","f100_n100")$p_LR)` and `r fmt_p(gcell("split: Article 50","f250_n150")$p_LR)`), Davies–Studnicka's event-level null reappearing at the dependence level. It does **not** hold for the FX pairs, which strengthen rather than attenuate — coherent with the profile's deepening: the translation-channel activation is a process that intensified over the negotiation period, not a step completed at the referendum. That asymmetry is the persistence-versus-impact distinction showing up inside the robustness grid itself, and Part 5 should state it as pair-class-specific rather than as a single attenuation rule.
+
+**The COVID cells.** The full-post cell lights up the placebo (p = `r fmt_p(gcell("full post (COVID in)","gbp_f250")$p_LR)` on $\Delta\rho$ = `r gcell("full post (COVID in)","gbp_f250")$d_rho` at n = `r gcell("full post (COVID in)","gbp_f250")$n_per_window`): COVID-inclusive windows measure pandemic dependence, which is the empirical vindication of the pre-COVID primary window. The post-pandemic cell says the Brexit-era structure did not persist through COVID — the GBP/EUR–FTSE 100 activation is gone (p = `r fmt_p(gcell("post-pandemic","gbp_f100")$p_LR)`) and FTSE 250–N150 flips to recoupling ($\Delta\rho$ = `r gcell("post-pandemic","f250_n150")$d_rho`, p = `r fmt_p(gcell("post-pandemic","f250_n150")$p_LR)`). The durability claim in Part 5 is therefore scoped: durable through the pre-COVID Brexit era, after which a new global dependence event formed yet another world — which is the regime framing working, not failing.
+
+**The mixed-currency exhibit.** On FTSE 100–N100 the mixed-currency cell converts a baseline non-rejection (p = `r fmt_p(gcell("baseline","f100_n100")$p_LR)`) into $\Delta\rho$ = `r gcell("mixed currency (no conversion)","f100_n100")$d_rho` with p = `r fmt_p(gcell("mixed currency (no conversion)","f100_n100")$p_LR)` — a manufactured break concentrated on exactly the pair where one leg carries the un-removed FX component. Without Part 0, the thesis would report a false large-cap decoupling. That single comparison is the quantitative justification for the numeraire section.
+
+```{r part4_usd_reading, results='asis'}
+if ("USD numeraire" %in% grid$cell) {
+  cc <- unname(PAIR_LABELS[c("f100_n100", "f250_n150")])
+  nv <- num_view[num_view$pair %in% cc, ]
+  sign_ok <- all(sign(nv$`d_rho_USD numeraire`) == sign(nv$d_rho_baseline))
+  grad_ok <- abs(gcell("USD numeraire", "f250_n150")$d_rho) >
+             abs(gcell("USD numeraire", "f100_n100")$d_rho)
+  cat(sprintf(paste0(
+    "**The USD column, read on its proper domain.** The event-external ",
+    "test is well-posed for the cross-Channel pairs, whose two legs are ",
+    "converted symmetrically through a currency the referendum did not ",
+    "target. On that domain the check %s: the mid-cap pair rejects in ",
+    "dollars ($\\Delta\\rho$ = %.4f, p = %s) with the baseline's sign, the ",
+    "large-cap pair's tail-thickening reappears ($\\Delta\\lambda_L$ = ",
+    "%.4f, p = %s — the LR call is if anything stronger than the ",
+    "baseline's suggestive %s), and the cap-tier ordering on ",
+    "$|\\Delta\\rho|$ %s in dollars, as in sterling and euros. ",
+    "The FX-pair rows are a different object: under a USD numeraire the ",
+    "equity leg gains the USD/GBP return, which co-moves with the ",
+    "GBP/EUR leg through the common sterling factor, so those rows ",
+    "belong to the same artifact class as the mixed-currency exhibit. ",
+    "The table's arithmetic is consistent with exactly that mechanism — ",
+    "the post-window strengthening of the sterling factor injects ",
+    "positive dependence into both FX-pair rows, appearing alone in the ",
+    "placebo row ($\\Delta\\rho$ = %.4f) and offsetting the activation in ",
+    "the FTSE 100 row to a net %.4f. The translation-channel estimand ",
+    "is GBP-anchored by construction; its robustness evidence is the ",
+    "EUR column and the transition profile, not the USD cell.\n"),
+    if (sign_ok && grad_ok) "passes" else
+      "requires discussion (see the numeraire view table)",
+    gcell("USD numeraire", "f250_n150")$d_rho,
+    fmt_p(gcell("USD numeraire", "f250_n150")$p_LR),
+    gcell("USD numeraire", "f100_n100")$d_lambda_L,
+    fmt_p(gcell("USD numeraire", "f100_n100")$p_LR),
+    fmt_p(gcell("baseline", "f100_n100")$p_LR),
+    if (grad_ok) "is preserved" else "is not preserved",
+    gcell("USD numeraire", "gbp_f250")$d_rho,
+    gcell("USD numeraire", "gbp_f100")$d_rho))
+} else {
+  cat("**The USD column.** Not run this render: XUDLUSS.csv was absent",
+      "and the guard skipped the cell. The event-external numeraire",
+      "check — the sharpest test of the Part 0 qualitative-robustness",
+      "claim — remains outstanding until the series is downloaded and",
+      "the document re-rendered.\n")
+}
+```
+
+## Interpretation notes for Part 4
+
+**Reading the transition profile.** The advisor's question — "when is the new world officially formed?" — gets an empirical answer here rather than an assumption. The prediction from Part 3's effect sizes: the GBP/EUR–FTSE 100 activation and the FTSE 250–N150 decoupling are window-wide properties (a Kendall's $\tau$ of $-0.16$ over 926 days cannot live in a few weeks of transition data), so their profile lines should be flat. If instead a rejection decays monotonically as exclusion grows, the honest conclusion is that the "break" was the transition itself — which reframes rather than kills the thesis, but must be said. Two disciplines when reading the profile: point deltas and p-values can disagree, because shrinking matched windows lose power even when effects hold or grow — the escalation chunk exists to adjudicate exactly that case; and the per-cell parameter table separates movement in the post window (regime composition) from movement in the pre window (the matched-length trim), so profile drift is attributed before it is interpreted. Dating regime formation properly — for instance by tracking when re-estimated GARCH parameter standard errors stabilize after the break — is flagged as follow-on work, not smuggled into this grid.
+
+**Reading the split-date cells.** The Article 50 cell puts the referendum inside its pre window — deliberately. If the referendum is the true break, that pre window is contaminated by 9 months of new-regime data, and for a *completed* break the cell should show attenuated deltas relative to baseline, not larger ones. The rendered grid shows this attenuation-as-confirmation logic holds for the cross-Channel pairs and inverts for the FX pairs, whose activation deepened through the negotiation period — the two readings are stated pair-class-specifically in the section above, and Davies–Studnicka's null on the Article 50 event remains the published cross-reference for the cross-Channel side. The formal-exit cell cannot be separated from COVID and is reported with that label; it carries the audit columns (`min_KS`, `n_fallback`) for a reason.
+
+**Reading the numeraire view.** The claim defended in Part 0 is qualitative robustness, and the USD column is its sharpest test *on the cross-Channel pairs*: both legs converted, neither currency a party to the event. Sign agreement on $\Delta\rho$, agreement on which LR calls reject, and preservation of the cap-tier ordering constitute a pass on that domain; the FX-pair rows are structurally outside it (their equity leg re-acquires a sterling rate under any non-GBP unit) and are read alongside the mixed-currency cell instead. The mixed-currency column is the counterfactual thesis-without-Part-0: its divergence from baseline on the cross-Channel pairs, concentrated exactly where one leg carries the un-removed FX component, is the units artifact made visible — the single best exhibit for why the numeraire section exists. (Its FX-pair rows duplicate the baseline by construction and are not evidence of agreement.)
+
+**When a cell disagrees.** A cell that overturns a Part 3 conclusion is not averaged away: it gets the full three-layer treatment (permutation CvM and bootstrap intervals) individually, and the disagreement is reported in the results chapter. The grid's job is to locate such cells, not to outvote them — and the escalation chunk performs the location and the first adjudication automatically, so the rule is executable rather than aspirational.
+
+# Part 5: Synthesis — the gradient argument
+
+## What Part 5 accomplishes and what it does not
+
+**Accomplishes:** assembles Parts 0–4 into the attribution argument. Part 3 answered *did the dependence structure change between these windows*; Part 4 answered *is that change an artifact of the window, the split date, or the unit of account*. Part 5 asks the question the thesis is named for: **is the pattern of changes the one the Brexit mechanism predicts?** No new estimation happens here — every number is read from the saved outputs of Parts 3 and 4 — and the section's contribution is architectural: it shows that the results form a pattern that one economic mechanism generates and generic alternatives do not.
+
+**Does not:** identify causality in the design-based sense. There is no counterfactual United Kingdom, no control group that held its referendum and stayed. The identification offered is pattern-matching against pre-stated predictions: a placebo pair, a cap-tier gradient with a *sign flip across channels*, split-date behavior anchored to a published event study, and numeraire invariance on its proper domain. Each filter is individually escapable by some confounder; the argument is that no single alternative passes all of them jointly.
+
+**The distinction maintained throughout:** predictions stated *before* the grid was run are scored as evidence; patterns *discovered* in the grid are reported as texture and flagged as post-hoc. Both are valuable; only the first kind carries confirmatory weight.
+
+## The mechanism and its two channels
+
+Brexit, as an economic event, was a UK-specific shock to expected market access with two distinct transmission channels into the dependence structure:
+
+**The translation channel (FX–equity pairs).** FTSE 100 constituents earn roughly three-quarters of revenues abroad; a sterling depreciation mechanically raises the GBP value of those earnings. Before the referendum, sterling moves were dominated by rate-differential noise with no systematic equity content — the pre window's $\rho \approx 0$ is that regime. After the referendum, sterling became the market's running estimate of Brexit severity: UK-specific bad news moved sterling down and (via translation) the FTSE 100 up, activating a *negative* dependence. The channel loads on **foreign-revenue share**, so it should be strongest in the large-cap pair and weak-to-absent in the mid-cap pair, whose constituents earn roughly half of revenue domestically — for them, translation gains and domestic-demand losses offset. That offset is what makes GBP/EUR–FTSE 250 the design's placebo *at the referendum horizon*.
+
+**The integration channel (cross-Channel pairs).** UK and continental equities co-move through shared global factors and through UK–EU economic integration. Brexit attacks only the second component, and the second component's weight is larger for domestically-exposed mid-caps than for the global large-caps that happen to be listed on opposite sides of the Channel. The channel loads on **domestic/EU exposure**, so the cross-Channel break should be larger in FTSE 250–N150 than in FTSE 100–N100.
+
+The two channels therefore predict **opposite cap-tier orderings**: the FX-pair effect should be *large-cap dominant*, the cross-Channel effect *mid-cap dominant*. That sign flip is the sharpest structural prediction available, because generic confounders — a volatility regime, a global risk-appetite shift, a data artifact — push cap tiers in the same direction within each pair class, not opposite directions across them.
+
+## R code
+
+### Setup: read the saved outputs
+
+```{r part5_setup}
+suppressPackageStartupMessages({ library(tidyverse) })
+
+part3 <- readRDS("part3_output.rds")
+part4 <- readRDS("part4_output.rds")
+grid  <- part4$grid
+
+PAIR_LABELS <- c(gbp_f100  = "GBP/EUR – FTSE 100",
+                 gbp_f250  = "GBP/EUR – FTSE 250",
+                 f100_n100 = "FTSE 100 – N100",
+                 f250_n150 = "FTSE 250 – N150")
+
+g5    <- function(cl, pk) grid[grid$cell == cl & grid$pair == PAIR_LABELS[[pk]], ]
+row3  <- function(pk) part3$results_master[
+                        part3$results_master$pair == PAIR_LABELS[[pk]], ]
+fmt_p <- function(p) ifelse(p < 1e-4, "<0.0001", sprintf("%.4f", p))
+```
+
+### The predictions scoreboard
+
+Five predictions were stated in Parts 0–4 before the corresponding results existed. Each verdict below is computed from the saved objects, not typed.
+
+```{r part5_scoreboard}
+# P1 - translation activation, large-cap: all three Part 3 layers
+p1    <- row3("gbp_f100")
+p1_ok <- p1$p_nominal < 0.05 && p1$p_perm < 0.05 && p1$d_rho_hi < 0
+
+# P2 - placebo null at the referendum horizon: all three layers non-reject
+p2    <- row3("gbp_f250")
+p2_ok <- p2$p_nominal >= 0.05 && p2$p_perm >= 0.05 &&
+         p2$d_rho_lo < 0 && p2$d_rho_hi > 0
+
+# P3 - the integration gradient, and its FX-side mirror, checked in every
+# estimand-preserving cell (baseline, all transition exclusions, and the
+# common-numeraire reruns; the FX-pair check excludes the USD column,
+# where those rows are out of domain -- see Part 4).
+cc_cells <- intersect(c("baseline", paste("transition", c("+5", "+21", "+63", "+126")),
+                        "EUR numeraire", "USD numeraire"), grid$cell)
+fx_cells <- setdiff(cc_cells, "USD numeraire")
+
+grad_cc <- sapply(cc_cells, function(cl)
+             abs(g5(cl, "f250_n150")$d_rho) > abs(g5(cl, "f100_n100")$d_rho))
+grad_fx <- sapply(fx_cells, function(cl)
+             abs(g5(cl, "gbp_f100")$d_rho) > abs(g5(cl, "gbp_f250")$d_rho))
+p3_ok <- all(grad_cc) && all(grad_fx)
+
+# P4 - completed-break attenuation at Article 50, cross-Channel pairs
+p4_ok <- g5("split: Article 50", "f100_n100")$p_LR > 0.05 &&
+         g5("split: Article 50", "f250_n150")$p_LR > 0.05
+
+# P5 - numeraire robustness on the proper domain: mid-cap rejects with the
+# baseline sign in both alternative common numeraires; large-cap tail
+# delta keeps its sign in the event-external unit
+p5_ok <- g5("EUR numeraire", "f250_n150")$p_LR < 0.05 &&
+         g5("EUR numeraire", "f250_n150")$d_rho < 0 &&
+         g5("USD numeraire", "f250_n150")$p_LR < 0.05 &&
+         g5("USD numeraire", "f250_n150")$d_rho < 0 &&
+         g5("USD numeraire", "f100_n100")$d_lambda_L > 0
+
+verd <- function(ok) ifelse(ok, "Supported", "Not supported")
+
+scoreboard <- tibble::tribble(
+  ~Prediction, ~Instrument, ~Result, ~Verdict,
+  "P1: translation channel activates (large-cap FX pair)",
+  "Part 3, three layers",
+  sprintf("LR p %s; CvM p %s; d_rho 95%% CI [%.3f, %.3f]",
+          fmt_p(p1$p_nominal), fmt_p(p1$p_perm), p1$d_rho_lo, p1$d_rho_hi),
+  verd(p1_ok),
+  "P2: mid-cap FX pair is a placebo at the referendum horizon",
+  "Part 3, three layers",
+  sprintf("LR p %s; CvM p %s; d_rho CI [%.3f, %.3f] straddles 0",
+          fmt_p(p2$p_nominal), fmt_p(p2$p_perm), p2$d_rho_lo, p2$d_rho_hi),
+  verd(p2_ok),
+  "P3: opposite cap-tier orderings across the two channels",
+  "Part 4 grid, estimand-preserving cells",
+  sprintf("cross-Channel ordering holds in %d/%d cells; FX ordering in %d/%d",
+          sum(grad_cc), length(grad_cc), sum(grad_fx), length(grad_fx)),
+  verd(p3_ok),
+  "P4: attenuation at Article 50 for a completed break (cross-Channel)",
+  "Part 4 split-date cell",
+  sprintf("LR p %s (large-cap), %s (mid-cap)",
+          fmt_p(g5("split: Article 50", "f100_n100")$p_LR),
+          fmt_p(g5("split: Article 50", "f250_n150")$p_LR)),
+  verd(p4_ok),
+  "P5: qualitative numeraire robustness on the proper domain",
+  "Part 4 numeraire cells",
+  sprintf("mid-cap d_rho %.3f (EUR, p %s), %.3f (USD, p %s); large-cap d_lambda_L %.3f in USD",
+          g5("EUR numeraire", "f250_n150")$d_rho,
+          fmt_p(g5("EUR numeraire", "f250_n150")$p_LR),
+          g5("USD numeraire", "f250_n150")$d_rho,
+          fmt_p(g5("USD numeraire", "f250_n150")$p_LR),
+          g5("USD numeraire", "f100_n100")$d_lambda_L),
+  verd(p5_ok)
+)
+
+knitr::kable(scoreboard,
+  caption = "The predictions scoreboard. Every prediction was stated in
+  Parts 0-4 before the corresponding result existed; every verdict is
+  computed from the saved output objects at render time.")
+```
+
+### The gradient, in two directions
+
+```{r part5_gradient}
+grad_table <- bind_rows(lapply(cc_cells, function(cl) {
+  fx_in_domain <- cl != "USD numeraire"   # Part 4: FX rows out of domain there
+  tibble(cell = cl,
+         `|d_rho| FX large-cap`  = if (fx_in_domain)
+                                     abs(g5(cl, "gbp_f100")$d_rho) else NA_real_,
+         `|d_rho| FX mid-cap`    = if (fx_in_domain)
+                                     abs(g5(cl, "gbp_f250")$d_rho) else NA_real_,
+         `|d_rho| xC large-cap`  = abs(g5(cl, "f100_n100")$d_rho),
+         `|d_rho| xC mid-cap`    = abs(g5(cl, "f250_n150")$d_rho))
+})) |> mutate(across(where(is.numeric), \(x) round(x, 4)))
+
+knitr::kable(grad_table,
+  caption = "The two cap-tier gradients across every estimand-preserving
+  cell. The FX-pair effect is large-cap dominant (translation loads on
+  foreign-revenue share); the cross-Channel (xC) effect is mid-cap
+  dominant (integration loads on domestic/EU exposure). The FX cells of
+  the USD row are blank because those rows are out of domain in an
+  external numeraire (Part 4); the ordering claim P3 is evaluated only on
+  in-domain cells.")
+```
+
+### The Part 3 intervals in one figure
+
+```{r part5_forest, fig.height=3.8}
+#| fig-cap: "The results chapter in one figure: 95% percentile-bootstrap intervals on the post-minus-pre differences, per pair (Part 3, primary windows). An interval clear of the zero line is a magnitude-bearing rejection; the FTSE 100 - N100 tail interval and the placebo intervals straddling zero are as informative as the exclusions."
+fdat <- part3$boot_table |>
+  transmute(pair,
+            `Delta rho`      = d_rho_hat,    lo_r = d_rho_lo,    hi_r = d_rho_hi,
+            `Delta lambda_L` = d_lambda_hat, lo_l = d_lambda_lo, hi_l = d_lambda_hi) |>
+  pivot_longer(cols = c(`Delta rho`, `Delta lambda_L`),
+               names_to = "metric", values_to = "hat") |>
+  mutate(lo = ifelse(metric == "Delta rho", lo_r, lo_l),
+         hi = ifelse(metric == "Delta rho", hi_r, hi_l)) |>
+  select(pair, metric, hat, lo, hi)
+
+ggplot(fdat, aes(x = hat, y = pair)) +
+  geom_vline(xintercept = 0, colour = "grey40", linetype = "dashed") +
+  geom_pointrange(aes(xmin = lo, xmax = hi), colour = "steelblue",
+                  linewidth = 0.5, size = 0.3) +
+  facet_wrap(~metric, scales = "free_x") +
+  labs(x = "Post-minus-pre difference (95% bootstrap CI)", y = NULL) +
+  theme_minimal(base_size = 10)
+```
+
+### Save the synthesis objects for the manuscript chapters
+
+```{r part5_save}
+part5_output <- list(scoreboard = scoreboard,
+                     gradient_table = grad_table,
+                     gradient_flags = list(cross_channel = grad_cc,
+                                           fx = grad_fx))
+saveRDS(part5_output, "part5_output.rds")
+cat("Part 5 complete. Pipeline closed: Parts 0-5 rendered end to end.\n")
+```
+
+## The argument, assembled
+
+**The headline pattern.** Measured in a common numeraire over matched 926-day windows, the referendum split separates two dependence regimes. The large-cap FX pair activates: $\rho$ moves from `r g5("baseline","gbp_f100")$rho_pre` to `r g5("baseline","gbp_f100")$rho_post` ($\Delta\rho$ = `r row3("gbp_f100")$d_rho_hat`, CI [`r row3("gbp_f100")$d_rho_lo`, `r row3("gbp_f100")$d_rho_hi`]), rejecting on all three inference layers — and the Part 4 profile shows the activation *deepening* as the post window concentrates on the later regime, the signature of a process that intensified through the negotiation period rather than a one-week repricing. The mid-cap cross-Channel pair decouples in correlation ($\Delta\rho$ = `r row3("f250_n150")$d_rho_hat`, CI [`r row3("f250_n150")$d_rho_lo`, `r row3("f250_n150")$d_rho_hi`], LR p = `r fmt_p(row3("f250_n150")$p_nominal)`), with the Part 4 profile and escalation verdict qualifying that finding honestly: the correlation component is concentrated in the first six months after the vote (rejections hold through +63; the +126 cell's own bootstrap interval straddles zero), while the tail component *grows* along the profile ($\Delta\lambda_L$ `r g5("baseline","f250_n150")$d_lambda_L` at exclusion zero, `r g5("transition +126","f250_n150")$d_lambda_L` at +126). The large-cap cross-Channel pair barely moves in the center ($\Delta\rho$ = `r row3("f100_n100")$d_rho_hat`) while its tails thicken — $\nu$ collapses from `r g5("baseline","f100_n100")$nu_pre` to `r g5("baseline","f100_n100")$nu_post`, $\Delta\lambda_L$ = `r row3("f100_n100")$d_lambda_hat` with a CI [`r row3("f100_n100")$d_lambda_lo`, `r row3("f100_n100")$d_lambda_hi`] that just includes zero in the primary windows but rejects by LR in the event-external USD numeraire (p = `r fmt_p(g5("USD numeraire","f100_n100")$p_LR)`). And the placebo is a placebo: every instrument pointed at GBP/EUR–FTSE 250 at the referendum horizon returns null.
+
+**Why this pattern points at Brexit.** Each element admits an alternative explanation in isolation. Jointly, the alternatives fail the sign-flip test. A generic post-2016 volatility or risk-appetite regime would move both FX pairs together and both cross-Channel pairs together — it cannot make the FX effect large-cap dominant *and* the cross-Channel effect mid-cap dominant, which is what the gradient table shows in every estimand-preserving cell. A units artifact is ruled out by construction and then displayed for scale: the deliberately mixed-currency cell manufactures a spurious large-cap break ($\Delta\rho$ = `r g5("mixed currency (no conversion)","f100_n100")$d_rho`, p `r fmt_p(g5("mixed currency (no conversion)","f100_n100")$p_LR)` against a baseline p of `r fmt_p(g5("baseline","f100_n100")$p_LR)`) exactly where the un-removed FX component sits. A dating artifact is answered by the split-date cells: moving the split to Article 50 kills the cross-Channel rejections — the attenuation a completed break predicts, and the dependence-level counterpart of Davies and Studnicka's (2018) finding that post-referendum milestones produced slight market reactions — while the FX-pair activation strengthens, which is not a competing break date but the same process-deepening the transition profile shows. The division of labor with the event-study literature is exact: they measure impact at announcement times and find it concentrated at the referendum; this design measures the standing dependence structure between announcements and finds the rewiring that impact left behind, deepening as severity repriced.
+
+**Texture discovered in the grid, reported as such.** Three patterns were found, not predicted, and carry descriptive weight only. First, the placebo's own drift: null at every transition exclusion but trending ($\Delta\rho$ `r g5("baseline","gbp_f250")$d_rho` at zero to `r g5("transition +126","gbp_f250")$d_rho` at +126) and rejecting at the Article 50 split ($\Delta\rho$ = `r g5("split: Article 50","gbp_f250")$d_rho`, p = `r fmt_p(g5("split: Article 50","gbp_f250")$p_LR)`) — consistent with the mid-cap translation channel activating gradually through 2017–2019 as hard-Brexit probability repriced domestic exposure, with the caveat that the shifting matched pre window contributes. Second, the tail migration in the mid-cap cross-Channel pair noted above: the durable component of that break may live in $\lambda_L$ rather than $\rho$. Third, the regime's end: in the post-pandemic cell the large-cap FX activation is gone (p = `r fmt_p(g5("post-pandemic","gbp_f100")$p_LR)`) and the mid-cap cross-Channel pair recouples ($\Delta\rho$ = `r g5("post-pandemic","f250_n150")$d_rho`, p = `r fmt_p(g5("post-pandemic","f250_n150")$p_LR)`), while the COVID-inclusive full-post cell lights up the placebo (p = `r fmt_p(g5("full post (COVID in)","gbp_f250")$p_LR)`) — COVID-era windows measure pandemic dependence, vindicating the pre-COVID primary window and bounding the Brexit regime in time.
+
+**The risk manager's question, answered.** The operational version of the thesis question is: *when does dependence calibrated on old data go stale?* The pipeline's answer is concrete. A sterling-based allocator using 2012–2016 dependence assumptions after June 2016 held a mis-specified book for roughly four years: an FX overlay on FTSE 100 exposure that assumed independence was in fact short a hedge that had begun working (the activated negative $\rho$ means sterling weakness and large-cap strength arrive together), and cross-Channel mid-cap diversification quietly improved in the center of the distribution while stress co-movement — the moments diversification is bought for — did not improve and, in the tails, worsened. The same answer bounds itself: the Brexit-era copula went stale in March 2020, when a global event overwrote it. Static dependence estimates carry shelf lives set by regime events; the honest deliverable is not one copula but a dated sequence of them, with the break tests as the dating mechanism.
+
+**Limitations, stated once.** Attribution here is pattern-matching, not design-based causal identification. The cross-pair difference of deltas — the gradient itself — is compared by point estimates and interval overlap, not by a formal test of $\Delta\rho^{(mid)} - \Delta\rho^{(large)}$; a joint bootstrap of that contrast is a natural extension. The bootstrap is single-stage (copula-stage only), leaving Part 1's filtering variability unpropagated. Within-window invariance is an approximation the transition profile partially relaxes but does not eliminate, and the mid-cap correlation finding's transition-concentration is the visible cost of that approximation. LR references are nominal (with the CvM layer as the assumption-light cross-check), KS p-values are Lilliefors-conservative, and with four pairs a Bonferroni reader should note that both headline LR rejections (p `r fmt_p(row3("gbp_f100")$p_nominal)` and `r fmt_p(row3("f250_n150")$p_nominal)`) survive $\alpha/4$. Finally, the static pre/post design dates nothing *within* the transition: a regime-switching copula with estimated switch dates — the Markov-switching Student-$t$ specification prototyped alongside this pipeline — is the instrument for asking *when* the new world formed, and is the natural continuation of this work.
+
+**The claim.** In a common numeraire, the Brexit referendum separates two dependence regimes between UK and continental European markets: an immediate and subsequently deepening activation of the sterling translation channel concentrated in large-caps; a mid-cap cross-Channel decoupling whose correlation component is transition-era and whose tail component persists; a cap-tier pattern with *opposite orderings across the two channels*, as domestic-exposure economics predicts and generic confounders cannot generate; robust to the unit of account on its proper domain, including a numeraire external to the event; anchored to the referendum rather than later milestones for the integration channel, while the sterling channel deepened as a process through the negotiation period; and bounded in time by the next global regime event. The dependence structure did not merely wobble at the referendum — it was rewired, and stayed rewired until the world changed again.
+
+## Interpretation notes for Part 5
+
+**How the manuscript consumes this part.** The scoreboard is the results-chapter summary table; the claim paragraph is the abstract's spine; the two-channel mechanism section is the core of the hypotheses chapter and should be written there *before* the results are shown, preserving the prediction/discovery distinction this part maintains. The limitations paragraph maps one-to-one onto the conclusion's further-work section: the formal gradient contrast, the two-stage bootstrap, and the regime-switching extension, in that order of effort.
+
+**What would have falsified the thesis, for the defense.** The design had teeth: a placebo rejection at the referendum horizon, a gradient ordered the wrong way or flipping across robustness cells, cross-Channel rejections that *strengthened* at Article 50, or a USD-numeraire reversal of the mid-cap sign would each have broken the mechanism story. None occurred; the committee should hear that the pattern had many chances to fail.
+
+**On the two qualifications carried forward.** The transition-concentration of the mid-cap correlation component and the placebo's late drift are not blemishes to minimize — they are the two places where the static three-period cartoon visibly strains against a process-like reality, and they are precisely the observations that motivate the regime-switching continuation. A thesis that names the limits of its own approximation, and shows the data pointing past them, is stronger than one that does not.
